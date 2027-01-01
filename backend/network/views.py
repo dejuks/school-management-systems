@@ -220,6 +220,13 @@ def check_levels(school, data):
         raise serializers.ValidationError({"to_level": "The highest level must come after the lowest level."})
 
 
+def website_state(school):
+    from connect.models import Website
+
+    site = Website.all_schools.filter(school=school).first()
+    return {"on": bool(site and site.on), "allowed": site.allowed if site else True}
+
+
 class SchoolViewSet(BaseViewSet):
     queryset = School.objects.select_related("area").order_by("name")
     serializer_class = SchoolSerializer
@@ -257,8 +264,22 @@ class SchoolViewSet(BaseViewSet):
             "exams": exam_summary([school.pk]),
             "admins": [{"id": u.pk, "name": u.display_name, "username": u.username, "last_login": u.last_login, "active": u.is_active} for u in admins]
                       if request.user.has_role(Role.PLATFORM) else [],
-            "can_edit": request.user.has_role(Role.PLATFORM),
+            "can_edit": request.user.has_role(Role.PLATFORM), "website": website_state(school),
         })
+
+    @action(detail=True, methods=["post"], url_path="website")
+    @transaction.atomic
+    def website(self, request, pk=None):
+        """The platform can close the website of a school, and allow it again."""
+        from connect.website import site_of
+
+        school = self.get_object()
+        with in_school(school):
+            site = site_of()
+            site.allowed = request.data.get("allowed") is True
+            site.save(update_fields=["allowed"])
+        audit(request, "website_allow" if site.allowed else "website_close", school, reason=str(request.data.get("reason", ""))[:300])
+        return Response(website_state(school))
 
     @transaction.atomic
     def create(self, request):
@@ -293,6 +314,19 @@ class SchoolViewSet(BaseViewSet):
                 end_sessions(user)
         audit(request, "school_open" if school.active else "school_close", school, reason=str(request.data.get("reason", "")))
         return Response({"active": school.active})
+
+    @action(detail=True, methods=["post"], url_path="admin-active")
+    @transaction.atomic
+    def admin_active(self, request, pk=None):
+        """Stops or allows one administrator. The school and its other people go on."""
+        school = self.get_object()
+        user = get_object_or_404(User.all_schools, pk=request.data.get("user") or 0, school=school, role_links__role=Role.ADMIN)
+        user.is_active = request.data.get("active") is True
+        user.save(update_fields=["is_active"])
+        if not user.is_active:
+            end_sessions(user)
+        audit(request, "school_admin_open" if user.is_active else "school_admin_stop", school, summary=f"{school}: {user.username}")
+        return Response({"active": user.is_active})
 
     @action(detail=True, methods=["post"], url_path="admin-password")
     @transaction.atomic
@@ -635,9 +669,12 @@ def public_logo(request, pk):
 @permission_classes([AllowAny])
 def public_schools(request):
     """The list of schools for parents: name, place, levels. No numbers."""
+    from connect.models import Website
+
+    sites = set(Website.all_schools.filter(on=True, allowed=True).values_list("school", flat=True))
     return Response([
         {"name": s.name, "code": s.code, "ownership": s.get_ownership_display(), "levels": s.levels_label, "place": ", ".join(p for p in (s.woreda, s.zone) if p),
-         "logo": logo_url(s), "open": s.accept_applications} for s in School.objects.filter(active=True).order_by("name")
+         "logo": logo_url(s), "open": s.accept_applications, "website": s.pk in sites} for s in School.objects.filter(active=True).order_by("name")
     ])
 
 

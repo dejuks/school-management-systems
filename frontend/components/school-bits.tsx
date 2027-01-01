@@ -11,10 +11,10 @@ export function Mark({ school }: { school: Data }) {
   return school.logo && school.logo !== missing ? <img className="logo" src={school.logo} alt="" onError={() => setMissing(school.logo)} /> : <span className="badge-mark">{(school.code ?? school.name).slice(0, 2).toUpperCase()}</span>;
 }
 
-export function ThemePicker({ value, onPick, own }: { value: string; onPick: (id: string) => void; own?: string }) {
+export function ThemePicker({ value, onPick, own, ownTheme }: { value: string; onPick: (id: string) => void; own?: string; ownTheme?: string }) {
   return (
     <div className="swatches" role="group" aria-label="Colour theme">
-      {own && <button type="button" aria-pressed={value === ""} onClick={() => onPick("")}><span className="strip" style={{ gridTemplateColumns: "1fr", background: "var(--desk)" }} />{own}</button>}
+      {own && <button type="button" aria-pressed={value === ""} onClick={() => onPick("")}>{ownTheme ? <span className="strip">{(THEMES.find(([id]) => id === ownTheme) ?? THEMES[0])[2].map((c) => <i key={c} style={{ background: c }} />)}</span> : <span className="strip" style={{ gridTemplateColumns: "1fr", background: "var(--desk)" }} />}{own}</button>}
       {THEMES.map(([id, name, colours]) => <button type="button" key={id} aria-pressed={value === id} onClick={() => onPick(id)}><span className="strip">{colours.map((c) => <i key={c} style={{ background: c }} />)}</span>{name}</button>)}
     </div>
   );

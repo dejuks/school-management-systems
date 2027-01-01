@@ -17,6 +17,7 @@ from accounts.api import ACADEMIC, OFFICE, STAFF, audit, csv_response, fail, not
 from accounts.models import Role
 from attendance.views import attendance_counts
 from connect.tell import Teller
+from finance.services import bill_registration
 from students.access import family_users, sees_unpublished, visible_enrollments, visible_students
 from students.models import Enrollment
 from students.services import enroll, find_section, log_event
@@ -754,8 +755,9 @@ def promotion_apply(request):
                 fail(f"There is no grade after {grade}. Mark {grade} as the final grade, or add the next grade.")
             place = find_section(upcoming, target, old.stream, section.name)
             log_event(student, r.decision, f"{r.get_decision_display()}: {grade} → {target}, average {r.average}", request.user)
-            enroll(student, upcoming, target, section=place, stream=old.stream if target.uses_streams else None,
+            following = enroll(student, upcoming, target, section=place, stream=old.stream if target.uses_streams else None,
                    entry={"promoted": "promoted", "conditional": "conditional", "repeat": "repeat"}[r.decision], user=request.user)
+            bill_registration(following)  # the registration fee of the next year, when it is already planned
             counts["moved"] += 1
             counts["without_section"] += place is None
         r.state = "applied"

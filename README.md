@@ -47,6 +47,8 @@ Every record carries its school, and the database layer adds the school filter t
 
 Usernames are shared by all schools. Use the school code for staff, for example `selam.boku`. A parent with children in two schools has one account in each.
 
+The platform administrator creates a school together with its administrator, adds more administrators, gives new passwords, stops one administrator, closes or opens a whole school, and closes or allows its website. A school administrator manages only the own school: profile, logo, colours, people, years and website.
+
 ## Teachers and user accounts
 
 These are two different things.
@@ -118,6 +120,16 @@ The teacher writes questions in **Question bank**, makes the exam, chooses its q
 - An SMS that could not go out within a day is dropped. SMS cost airtime: see the daily limit.
 - Email: `EMAIL_HOST`, `EMAIL_USER`, `EMAIL_PASSWORD` in `backend/.env`. An SMS company instead of a phone: `SMS_URL`, `SMS_TOKEN`.
 
+## AI helper
+
+Optional. It writes suggestions for messages and notices (Afaan Oromo, Amharic, English), report card comments, and exam questions. A person checks each of them; nothing is saved or sent by itself.
+
+1. Make a key of the Claude API at https://platform.claude.com, and set a spending limit there.
+2. Sign in as the platform administrator, open `AI`, enter the key and press `Test the connection`. It is kept in `backend/ai.key`, which is not in git and not in the backup. Or put it in `backend/.env` as `AI_KEY=` and restart; then the portal cannot change it.
+3. The administrator or principal of each school: `Administration, AI helper, Switch on`, and the most uses in one month. New schools start switched off.
+
+`AI_SCHOOL_CAP` is the most uses that any school can choose. `AI_MODEL` changes the model. Comments go out as "student 1, student 2" without names. In messages and lessons, known full names, phone numbers and emails are hidden first. Without internet or without a key the system works as before.
+
 ## Documents and approval
 
 `Documents, Print documents`: student roster, grade roster, exam results, exam timetable, exam sheets, empty mark sheets, class and teacher timetables, report cards, transcripts, certificates.
@@ -130,7 +142,11 @@ Each can be sent for approval. The PDF is kept as it was when sent. Usual steps:
 
 ## Website
 
-The public website is at `/site`. Write pages, news and pictures under **Website**.
+Every school has its own public website at `/w/CODE`, for example `/w/0030`. The administrator and the principal make it in `Website, Design and on or off`: look, colours, first screen, sections in any order, notice and links. `Save draft` keeps the work private, `Publish` shows it. `Switch off` closes the website: visitors then see only the name of the school and that the website is closed. New schools start switched off. The platform administrator can close the website of a school on the page of that school.
+
+Sections can hold the school's own text and pictures, short points, staff, buttons to other pages, questions and answers, the letter of the principal, numbers, grades, news, dates, gallery, admission and the map. With the AI helper on, `Design it with AI` changes the draft from a description; it never saves or publishes.
+
+Numbers of students and teachers are public only when the school adds the section "School in numbers".
 
 ## Backup
 
@@ -150,6 +166,8 @@ The superadmin downloads the whole SQLite database under **Backup**. Schools can
 6. **Mark corrections**: the only way to change a published mark. A second person must approve.
 7. **Promotion**, after the last term: calculate, check, approve, move to next year. Create the next year first with "Copy to next year".
 8. **School setup, Years**: close the old year, start the new one.
+
+The same steps, checked by the system: `Administration, School year, step by step`. The way of one student from the first grade to graduation is on the student's page under `All grades`. The whole process is described in `SCHOOL-PROCESS.md`.
 
 ## How results are calculated
 

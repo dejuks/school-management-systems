@@ -1,2 +1,4 @@
 # Delivered copies of the code
 *.zip
+# The AI key, when the platform administrator enters it in the portal
+ai.key

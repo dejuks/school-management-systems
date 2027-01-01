@@ -52,6 +52,7 @@ INSTALLED_APPS = [
     "learning",
     "connect",
     "paperwork",
+    "assistant",
 ]
 
 MIDDLEWARE = [
@@ -134,6 +135,11 @@ EMAIL_USE_TLS = os.getenv("EMAIL_TLS", "1") == "1"
 EMAIL_TIMEOUT = 20
 DEFAULT_FROM_EMAIL = os.getenv("EMAIL_FROM", EMAIL_HOST_USER or "school@example.com")
 # SMS: a POST request with a JSON body and a bearer token, which most providers accept.
+# AI helper (Claude API). Without a key the helper is not offered. The cap is the most uses one school can have in a month.
+AI_KEY = os.getenv("AI_KEY", "").strip()
+AI_KEY_FILE = BASE_DIR / "ai.key"  # written by the portal when AI_KEY is empty; not in the backup and not in git
+AI_MODEL = os.getenv("AI_MODEL", "").strip() or "claude-haiku-5-5"
+AI_SCHOOL_CAP = int(os.getenv("AI_SCHOOL_CAP", "") or 1000)
 # A server inside the school may hand SMS to a phone on the same network. Switched off on a public server.
 PHONE_ON_NETWORK = os.getenv("PHONE_ON_NETWORK", "1" if DEBUG else "0") == "1"
 SMS_URL = os.getenv("SMS_URL", "")

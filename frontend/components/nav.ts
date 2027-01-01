@@ -35,10 +35,10 @@ export const NAV: Group[] = [
   { label: "Hostel", icon: "bed", items: [["/hostel?tab=stays", "Students in rooms", OPS], ["/hostel?tab=rooms", "Rooms", OPS], ["/hostel?tab=hostels", "Hostels", OPS]] },
   { label: "Certificates", icon: "medal", items: [["/certificates?tab=issue", "Issue certificates", ["admin", "principal", "registrar"]], ["/certificates?tab=templates", "Certificate texts", ["admin", "principal", "registrar"]], ["/certificates?tab=cards", "ID cards", ["admin", "principal", "registrar"]]] },
   { label: "Documents", icon: "file", items: [["/papers", "Print documents", [...OFFICE, "teacher"]], ["/approvals", "Approvals", STAFF], ["/approvals/steps", "Approval steps", OFFICE]] },
-  { label: "Website", icon: "globe", items: [["/website?tab=pages", "Pages", ["admin", "principal"]], ["/website?tab=posts", "News and pictures", ["admin", "principal"]]] },
+  { label: "Website", icon: "globe", items: [["/website-design", "Design and on or off", ["admin", "principal"]], ["/website?tab=pages", "Pages", ["admin", "principal"]], ["/website?tab=posts", "News and pictures", ["admin", "principal"]]] },
   { label: "Alumni", icon: "star", items: [["/alumni", "Alumni", [...OPS, "receptionist"]]] },
   { label: "Reports", icon: "chart", items: [["/reports", "Reports", [...OFFICE, "accountant", "librarian"]]] },
-  { label: "Administration", icon: "gear", items: [["/setup?tab=school", "School profile", ["admin", "principal", "director"]], ["/setup?tab=years", "Years and terms", ["admin", "principal", "director"]], ["/setup?tab=plan", "Assessment plan", ["admin", "principal", "director"]], ["/setup?tab=scale", "Grading scale", ["admin", "principal", "director"]], ["/setup?tab=promotion", "Promotion rules", ["admin", "principal", "director"]], ["/users", "User accounts", ["admin"]], ["/audit", "Activity log", ["admin", "principal", "auditor"]]] },
+  { label: "Administration", icon: "gear", items: [["/year-steps", "School year, step by step", [...OFFICE, "accountant"]], ["/setup?tab=school", "School profile", ["admin", "principal", "director"]], ["/setup?tab=years", "Years and terms", ["admin", "principal", "director"]], ["/setup?tab=plan", "Assessment plan", ["admin", "principal", "director"]], ["/setup?tab=scale", "Grading scale", ["admin", "principal", "director"]], ["/setup?tab=promotion", "Promotion rules", ["admin", "principal", "director"]], ["/ai", "AI helper", ["admin", "principal"]], ["/users", "User accounts", ["admin"]], ["/audit", "Activity log", ["admin", "principal", "auditor"]]] },
 ];
 /** The menu above the schools. */
 export const NAV_ABOVE: Group[] = [
@@ -48,6 +48,7 @@ export const NAV_ABOVE: Group[] = [
   { label: "Grade 6, 8 and 12 exams", icon: "medal", items: [["/public-exams", "Grade 6, 8 and 12 exams", []]] },
   { label: "Approvals", icon: "check", items: [["/approvals", "School documents to approve", ["officer"]]] },
   { label: "Education offices", icon: "badge", items: [["/offices", "Education offices", ["platform"]]] },
+  { label: "AI", icon: "chat", items: [["/ai-platform", "AI", ["platform"]]] },
   { label: "Backup", icon: "box", items: [["/backup", "Backup", ["platform"]]] },
 ];
 /** The tab a page opens with when the address names none. */

@@ -5,8 +5,14 @@ import type { NextConfig } from "next";
 const backend = process.env.BACKEND_URL ?? "http://127.0.0.1:8000";
 
 const config: NextConfig = {
+  // The AI helper may think for longer than the usual 30 seconds.
+  experimental: { proxyTimeout: 120_000 },
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${backend}/api/:path*` }];
+  },
+  // A short address for posters and cards: /w/0030
+  async redirects() {
+    return [{ source: "/w/:code", destination: "/site?school=:code", permanent: false }];
   },
   async headers() {
     return [

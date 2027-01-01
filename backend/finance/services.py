@@ -7,9 +7,10 @@ from django.utils import timezone
 
 from accounts.api import fail
 from accounts.models import Sequence
+from config.ethiopian import months_between
 from students.models import Enrollment, Student
 
-from .models import Allocation, Discount, FeePlan, Invoice, InvoiceLine, Payment
+from .models import Allocation, Discount, FeePlan, FeePlanLine, Invoice, InvoiceLine, Payment
 
 ZERO = Decimal("0.00")
 
@@ -84,6 +85,33 @@ def bill_registration(enrollment):
     if enrollment.year.status == "closed":
         return []
     return [i for plan in plans for i in bill(plan, Enrollment.objects.filter(pk=enrollment.pk), not_before=today)]
+
+
+def copy_plans(old, new):
+    """Last year's fees for the next year: the same prices, in the matching months. Returns how many."""
+    shift, made = new.start_date - old.start_date, 0
+    pairs = []
+    for calendar in ("ethiopian", "gregorian"):
+        pairs += list(zip(months_between(old.start_date, old.end_date, calendar), months_between(new.start_date, new.end_date, calendar)))
+    months = {(a[1], a[3]): (b, a) for a, b in pairs}  # by name and last day
+    for plan in FeePlan.objects.filter(year=old).prefetch_related("lines"):
+        lines = list(plan.lines.all())
+        found = next(((b, a) for (name, last), (b, a) in months.items() if plan.kind == "monthly" and last == plan.last_day and plan.name.endswith(name)), None)
+        if plan.kind == "monthly" and not found:
+            continue
+        plan._prefetched_objects_cache = {}
+        plan.pk, plan.year, plan._state.adding = None, new, True
+        if found:
+            b, a = found
+            plan.name = plan.name[:-len(a[1])] + b[1]
+            early, due = a[2] - plan.bill_on, plan.due_date - a[2]
+            plan.due_date, plan.last_day, plan.bill_on = min(b[2] + due, b[3]), b[3], b[2] - early
+        else:
+            plan.due_date = plan.due_date + shift
+        plan.save()
+        FeePlanLine.objects.bulk_create([FeePlanLine(plan=plan, head=l.head, amount=l.amount) for l in lines])
+        made += 1
+    return made
 
 
 def tell_new(teller, invoice):

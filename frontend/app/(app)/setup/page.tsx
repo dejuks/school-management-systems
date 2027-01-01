@@ -100,6 +100,7 @@ function Years() {
         <Field label="First day"><input type="date" required value={copy.start_date} onChange={(e) => setCopy({ ...copy, start_date: e.target.value })} /></Field>
         <Field label="Last day"><input type="date" required value={copy.end_date} onChange={(e) => setCopy({ ...copy, end_date: e.target.value })} /></Field>
         <label className="check wide"><input type="checkbox" checked={copy.copy_teachers} onChange={(e) => setCopy({ ...copy, copy_teachers: e.target.checked })} />Keep the same teachers</label>
+        <label className="check wide"><input type="checkbox" checked={copy.copy_fees} onChange={(e) => setCopy({ ...copy, copy_fees: e.target.checked })} />Copy the fees with the same prices: registration, every month and others. You can change them before they are billed.</label>
       </div>
       <div className="actions" style={{ marginTop: "1rem" }}><button className="main-button" disabled={busy}>Create year</button><button type="button" onClick={() => setCopy(null)}>Cancel</button></div>
     </form>
@@ -115,7 +116,7 @@ function Years() {
           { label: "Actions", show: (y) => <span className="actions">
             {y.status === "planned" && <button disabled={busy} onClick={() => act(async () => { await api(`years/${y.id}/activate`, "POST", {}); return `${y.name} is active.`; })}>Start year</button>}
             {y.status === "active" && <button disabled={busy} onClick={() => confirm(`Close ${y.name}? Its records become read-only.`) && act(async () => { await api(`years/${y.id}/close`, "POST", {}); return `${y.name} is closed.`; })}>Close year</button>}
-            <button disabled={busy} onClick={() => setCopy({ id: y.id, from: y.name, name: "", start_date: "", end_date: "", copy_teachers: true })}>Copy to next year</button></span> },
+            <button disabled={busy} onClick={() => setCopy({ id: y.id, from: y.name, name: "", start_date: "", end_date: "", copy_teachers: true, copy_fees: true })}>Copy to next year</button></span> },
         ]} />}
       {!editing && !termEditing && years.data.length > 0 && <div className="filters"><Field label="Terms of"><Select value={termYear} onChange={(v) => set({ year: v })} options={years.data} /></Field></div>}
       {termYear && !editing && <Terms year={termYear} onChange={refresh} />}

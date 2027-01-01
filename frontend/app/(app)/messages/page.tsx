@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { AiWriter } from "@/components/ai";
 import { useSession } from "@/components/session";
 import { Field, Head, Loading, Pager, Select, Tag, useAction, useUrlState } from "@/components/ui";
 import { api, useApi, type Data } from "@/lib/api";
@@ -25,6 +26,7 @@ export default function Messages() {
       <Head title="Email and SMS"><Link className="button" href="/messages/rules">What parents are told</Link><Link className="button" href="/messages/phone">Phone for SMS</Link></Head>
       {channels.data && !channels.data[form.channel] && <div className="note warn">{form.channel === "sms" ? <>SMS is not connected yet. <Link href="/messages/phone">Connect the school's phone</Link>.</> : "Email is not connected yet. Fill EMAIL_HOST, EMAIL_USER and EMAIL_PASSWORD in backend/.env and restart."}</div>}
       {!has("admin", "principal", "registrar") ? table : <div className="split"><form className="panel" onSubmit={(e) => { e.preventDefault(); if (confirm(`Send to ${count?.people ?? 0} people?`)) run(async () => { const r = await api("messages", "POST", form); change({ text: "", subject: "" }); await list.reload(); return `Sending to ${r.people} people. Refresh the list to follow it.`; }); }}><h2>New message</h2>{note}
+        <AiWriter form={form.channel === "sms" ? "sms" : "notice"} current={form.text} onUse={(text, title) => change({ text, ...(title && form.channel === "email" ? { subject: title } : {}) })} />
         <div className="form"><Field label="Send by"><Select value={form.channel} onChange={(v) => change({ channel: v })} options={[{ id: "sms", name: "SMS" }, { id: "email", name: "Email" }]} /></Field>
           <Field label="To"><Select value={form.audience} onChange={(v) => change({ audience: v })} options={[{ id: "families", name: "All parents" }, { id: "grade", name: "Parents of a grade" }, { id: "section", name: "Parents of a section" }, { id: "staff", name: "All staff" }]} /></Field>
           {form.audience === "grade" && <Field label="Grade"><Select required value={form.grade_level} empty="Choose" onChange={(v) => change({ grade_level: v })} options={grades.data ?? []} /></Field>}{form.audience === "section" && <Field label="Section"><Select required value={form.section} empty="Choose" onChange={(v) => change({ section: v })} options={(sections.data ?? []).map((s: Data) => ({ id: s.id, name: s.label }))} /></Field>}

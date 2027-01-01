@@ -72,8 +72,21 @@ class WebPage(SchoolOwned):
         return self.title
 
 
+class Website(SchoolOwned):
+    """The design of a school's public website. Visitors see `live`; the school works on `draft`. See connect/website.py."""
+
+    on = models.BooleanField(default=False)
+    allowed = models.BooleanField(default=True)  # the platform can close a website
+    draft = models.JSONField(default=dict)
+    live = models.JSONField(default=dict)
+    published_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["school"], name="one_website_per_school")]
+
+
 class WebPost(SchoolOwned):
-    kind = models.CharField(max_length=7, choices=[("news", "News"), ("event", "Event"), ("gallery", "Gallery picture"), ("banner", "Banner picture")])
+    kind = models.CharField(max_length=7, choices=[("news", "News"), ("event", "Event"), ("gallery", "Gallery picture"), ("banner", "Banner picture"), ("design", "Picture of the design")])
     title = models.CharField(max_length=160)
     text = models.TextField(blank=True)
     date = models.DateField()

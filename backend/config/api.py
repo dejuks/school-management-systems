@@ -5,10 +5,12 @@ from rest_framework.routers import SimpleRouter
 from academics import views as ac
 from accounts import views as acc
 from assessment import views as ass
+from assistant import views as ai
 from attendance import views as att
 from campuslife import views as life
 from connect import reports as rep
 from connect import views as con
+from connect import website as site
 from finance import views as fin
 from hr import teachers as teach
 from hr import views as hr
@@ -16,6 +18,7 @@ from learning import views as learn
 from network import views as net
 from operations import views as ops
 from paperwork import views as paper
+from students import journey as way
 from students import registration as reg
 from students import views as st
 
@@ -137,6 +140,17 @@ urlpatterns = [
     path("chat", con.chat),
     path("backup", con.backup),
     path("registration", reg.desk),
+    path("ai", ai.settings_view),
+    path("ai/message", ai.message),
+    path("ai/platform", ai.platform),
+    path("ai/comments", ai.comments),
+    path("ai/questions", ai.questions),
+    path("ai/website", ai.website),
+    path("journey/<int:pk>", way.journey),
+    path("year-steps", way.year_steps),
+    path("website", site.design),
+    path("website/publish", site.publish),
+    path("website/switch", site.switch),
     path("sms-sender", con.sender_settings),
     path("sms-sender/test", con.sender_test),
     path("message-rules", con.message_rules),
@@ -145,8 +159,8 @@ urlpatterns = [
     path("approval-steps", paper.steps),
     path("reports", rep.report_list),
     path("reports/<slug:key>", rep.report_run),
-    path("public/site", con.public_site),
-    path("public/page/<slug:slug>", con.public_page),
-    path("public/image/<int:pk>", con.public_image),
+    path("public/site", site.public_site),
+    path("public/page/<slug:slug>", site.public_page),
+    path("public/image/<int:pk>", site.public_image),
     *router.urls,
 ]

@@ -5,6 +5,7 @@ from decimal import Decimal
 from types import SimpleNamespace as NS
 
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -690,7 +691,7 @@ class ManySchoolsTests(TestCase):
         from django.apps import apps
 
         shared = {"School", "User", "UserRole", "LoginEvent", "Notification", "Area", "PublicExam"}
-        ours = [m for m in apps.get_models() if m.__module__.split(".")[0] in {"accounts", "academics", "students", "attendance", "assessment", "finance", "campuslife", "hr", "operations", "learning", "connect", "network", "paperwork"}]
+        ours = [m for m in apps.get_models() if m.__module__.split(".")[0] in {"accounts", "academics", "students", "attendance", "assessment", "finance", "campuslife", "hr", "operations", "learning", "connect", "network", "paperwork", "assistant"}]
         for model in ours:
             if model.__name__ not in shared:
                 self.assertIn("school", [f.name for f in model._meta.fields], model.__name__)
@@ -1131,7 +1132,7 @@ class SchoolDayTests(OfficeTests):
         period.save()
         self.assertEqual(rows(f"registering=1&section={other.pk}"), [])
         # The office still sees everybody, and a closed year ends a teacher's view.
-        self.assertGreater(self.ok(self.as_("registrar").get("/api/students"))["count"], 50)
+        self.assertGreater(self.ok(self.as_("registrar").get("/api/students?q=DSS"))["count"], 50)
         AcademicYear.objects.update(status="closed")
         self.assertEqual(rows(f"section={mine.pk}"), [])
 
@@ -1318,6 +1319,108 @@ class SchoolDayTests(OfficeTests):
 
 
 class OfficeApprovalTests(ManySchoolsTests):
+    def test_office_chooses_before_it_sees_students(self):
+        desk = self.as_("registrar")
+        for q in ("", "?status=active", "?q=a", "?page=2"):
+            self.assertEqual(desk.get(f"/api/students{q}").data.get("results", []), [], q)
+        self.assertEqual(self.ok(desk.get("/api/students"))["count"], 0)
+        self.assertEqual(len(desk.get("/api/students/export").content.splitlines()), 1)
+        with in_school(self.a):
+            grade = GradeLevel.objects.get(order=9)
+        self.assertEqual(self.ok(desk.get(f"/api/students?grade_level={grade.pk}"))["count"], 20)
+        self.assertGreater(len(desk.get(f"/api/students/export?grade_level={grade.pk}").content.splitlines()), 20)
+
+    def test_platform_stops_one_administrator(self):
+        boss, admin = self.as_("superadmin"), User.all_schools.get(username="rift.admin")
+        at, body = f"/api/schools/{self.b.pk}/admin-active", {"user": admin.pk, "active": False}
+        web = self.as_("rift.admin")
+        for name in ("rift.admin", "cityoffice", "principal"):
+            self.ok(self.as_(name).post(at, body, format="json"), 403)
+        other = User.all_schools.get(username="rift.teacher")
+        self.ok(boss.post(at, {"user": other.pk, "active": False}, format="json"), 404)
+        self.ok(boss.post(f"/api/schools/{self.a.pk}/admin-active", body, format="json"), 404)
+        self.ok(boss.post(at, body, format="json"))
+        self.ok(web.get("/api/auth/me"), 401)
+        self.ok(self.as_("rift.teacher").get("/api/auth/me"))
+        self.ok(boss.post(at, {**body, "active": True}, format="json"))
+        self.ok(self.as_("rift.admin").get("/api/school"))
+
+    def test_way_of_a_student_and_steps_of_a_year(self):
+        boss = self.as_("principal")
+        with in_school(self.a):
+            e = Enrollment.objects.filter(section__assignments__teacher__username="alemitu", status="active").first()
+            parent = e.student.guardian_links.first().guardian.user
+        at = f"/api/journey/{e.student_id}"
+        self.assertTrue(any(g["rows"] for g in self.ok(boss.get(at))["levels"]))
+        for stranger in ("spy", "rift.admin", "superadmin", "cityoffice"):
+            self.ok(self.as_(stranger).get(at), 404)
+        money = lambda who: [r["fees"] for g in self.ok(who.get(at))["levels"] for r in g["rows"]]
+        self.assertEqual((money(self.as_("alemitu")), any(money(boss))), ([None], True))
+        if parent:
+            self.assertTrue(any(money(self.as_(parent.username))))
+        steps = self.ok(boss.get("/api/year-steps"))
+        self.assertEqual(steps["total"], sum(len(g["steps"]) for g in steps["groups"]))
+        self.assertEqual(sum(bool(s.get("next")) for g in steps["groups"] for s in g["steps"]), 1)
+        for name in ("alemitu", "parent", "superadmin"):
+            self.ok(self.as_(name).get("/api/year-steps"), 403)
+        # The profile says Grade 8, but Grade 12 still has classes: Grade 12 is the one that graduates.
+        self.ok(boss.patch("/api/school", {"to_level": 8}, format="json"))
+        with in_school(self.a):
+            self.assertEqual([g.order for g in GradeLevel.objects.filter(is_final=True)], [12])
+        # A government school has no monthly fee to plan.
+        School.objects.filter(pk=self.a.pk).update(ownership="government")
+        self.assertNotIn("Monthly fee", [s["title"] for g in self.ok(boss.get("/api/year-steps"))["groups"] for s in g["steps"]])
+
+    def test_school_designs_its_website_and_switches_it(self):
+        web, admin, boss = APIClient(), self.as_("rift.admin"), self.as_("superadmin")
+        at = "/api/public/site?school=rift"
+        picture = lambda who: self.ok(who.post("/api/web-posts", {"kind": "design", "title": "Yard", "date": str(timezone.localdate()), "image": SimpleUploadedFile("p.png", b"\x89PNG\r\n\x1a\n" + b"0" * 20)}), 201)["id"]
+        # A new school's website is off: a visitor learns only that it is closed.
+        closed = self.ok(web.get(at))
+        self.assertEqual((closed["closed"], "design" in closed, "news" in closed), (True, False, False))
+        mine, foreign = picture(admin), picture(self.as_("boku.admin"))
+        self.ok(web.get(f"/api/public/image/{mine}"), 404)
+        self.ok(admin.get(f"/api/public/image/{mine}"))
+        self.assertFalse(next(s for s in self.ok(web.get("/api/public/schools")) if s["code"] == "RIFT")["website"])
+        for name in ("rift.teacher", "superadmin"):
+            self.assertEqual(self.as_(name).put("/api/website", {"design": {}}, format="json").status_code, 403, name)
+            self.assertEqual(self.as_(name).post("/api/website/switch", {"on": True}, format="json").status_code, 403, name)
+        self.ok(web.put("/api/website", {"design": {}}, format="json"), 401)
+        design = self.ok(admin.get("/api/website"))["draft"]
+        design.update(look="friendly", theme="teal", notice="Welcome", evil="<script>", links={"facebook": "facebook.com/rift", "other": "https://x.com"})
+        design["hero"].update(title="Learn with joy", image=mine, style="split")
+        design["blocks"] = [{"type": "numbers", "title": "N", "show": ["students", "phones"]}, {"type": "text", "title": "T", "text": "<b>x</b>", "image": foreign, "tone": "pink"}, {"type": "text", "id": "text-1", "on": False, "title": "Hidden"}]
+        saved = self.ok(admin.put("/api/website", {"design": design}, format="json"))["draft"]
+        self.assertNotIn("evil", saved)
+        self.assertEqual((saved["links"], saved["hero"]["image"], saved["blocks"][0]["show"], saved["blocks"][1]["image"], saved["blocks"][1]["tone"]), ({"facebook": "https://facebook.com/rift"}, mine, ["students"], None, "plain"))
+        self.assertEqual(len({b["id"] for b in saved["blocks"]}), 3)
+        for bad in ({"links": {"facebook": "https://evil.com/facebook.com"}}, {"links": {"telegram": "javascript:alert(1)"}}, {"blocks": [{"type": "html"}]}, {"blocks": [{"type": "text"}] * 31}, {"blocks": ["x"]}):
+            self.ok(admin.put("/api/website", {"design": {**design, **bad}}, format="json"), 400)
+        self.ok(admin.put("/api/website", {"design": "x"}, format="json"), 400)
+        # On, but the draft waits for publishing. Numbers are public only when shown.
+        self.ok(admin.post("/api/website/switch", {"on": True}, format="json"))
+        site = self.ok(web.get(at))
+        self.assertEqual((site["design"]["hero"]["title"], site["numbers"]), ("Rift Valley Academy", {}))
+        self.assertEqual(self.ok(web.get(f"{at}&preview=1"))["design"]["hero"]["title"], "Rift Valley Academy")
+        self.assertEqual(self.ok(admin.get(f"{at}&preview=1"))["design"]["hero"]["title"], "Learn with joy")
+        self.assertEqual(self.ok(self.as_("boku.admin").get(f"{at}&preview=1"))["design"]["hero"]["title"], "Rift Valley Academy")
+        self.ok(admin.post("/api/website/publish"))
+        site = self.ok(web.get(at))
+        self.assertEqual((site["design"]["hero"]["title"], list(site["numbers"])), ("Learn with joy", ["students"]))
+        self.ok(web.get(f"/api/public/image/{mine}"))
+        # The school closes it; then the platform does, and the school cannot open it again.
+        self.ok(admin.post("/api/website/switch", {"on": False}, format="json"))
+        self.assertTrue(self.ok(web.get(at))["closed"])
+        self.ok(admin.post("/api/website/switch", {"on": True}, format="json"))
+        self.ok(admin.post(f"/api/schools/{self.b.pk}/website", {"allowed": False}, format="json"), 403)
+        self.ok(self.as_("cityoffice").post(f"/api/schools/{self.b.pk}/website", {"allowed": False}, format="json"), 403)
+        self.ok(boss.post(f"/api/schools/{self.b.pk}/website", {"allowed": False}, format="json"))
+        self.assertTrue(self.ok(web.get(at))["closed"])
+        self.ok(web.get("/api/public/page/about?school=rift"), 404)
+        self.ok(admin.post("/api/website/switch", {"on": True}, format="json"), 400)
+        self.ok(boss.post(f"/api/schools/{self.b.pk}/website", {"allowed": True}, format="json"))
+        self.assertFalse(self.ok(web.get(at))["closed"])
+
     def test_government_school_sends_to_its_own_office_only(self):
         from network.models import Area
         from operations.models import Certificate, CertificateTemplate
@@ -1366,7 +1469,381 @@ class OfficeApprovalTests(ManySchoolsTests):
         self.assertTrue(SmsSender.all_schools.filter(school=self.a, way="off", last_seen__isnull=False).exists())
 
 
+@override_settings(AI_KEY="test-key", AI_SCHOOL_CAP=100)
+class AssistantTests(OfficeTests):
+    """The AI helper with an answer we write ourselves. No test talks to the real service."""
+
+    def answer(self, data, stop="end_turn"):
+        """Stands in for the network. Remembers what was sent."""
+        import json
+        from unittest.mock import patch
+
+        sent = self.sent = []
+
+        class Answer(io.BytesIO):
+            def __enter__(self):
+                return self
+
+        def open_(request, timeout):
+            sent.append((request, json.loads(request.data)))
+            found = data(sent[-1][1]) if callable(data) else data
+            return Answer(json.dumps({"stop_reason": stop, "usage": {"input_tokens": 50, "output_tokens": 20}, "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": found if isinstance(found, str) else json.dumps(found)}]}).encode())
+
+        return patch("assistant.client.OPENER.open", open_)
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.ok(self.as_("principal").put("/api/ai", {"on": True, "monthly_limit": 50}, format="json"))
+
+    def test_switch_limit_and_failures(self):
+        import urllib.error
+        from unittest.mock import patch
+
+        from assistant.models import AiUse
+
+        boss, desk, body = self.as_("principal"), self.as_("registrar"), {"note": "School is closed on Friday", "languages": ["en"]}
+        good = {"versions": [{"language": "English", "title": "", "text": "School is closed on Friday."}]}
+        self.ok(desk.put("/api/ai", {"on": False}, format="json"), 403)
+        self.assertNotIn("used", self.ok(desk.get("/api/ai")))
+        self.ok(boss.put("/api/ai", {"monthly_limit": 101}, format="json"), 400)
+        self.ok(self.as_("parent").get("/api/ai"), 403)
+        with self.answer(good):
+            self.ok(desk.post("/api/ai/message", body, format="json"))
+            request, sent = self.sent[0]
+            self.assertEqual((request.full_url, request.get_header("Authorization"), request.get_header("Anthropic-version")), ("https://api.anthropic.com/v1/messages", "Bearer test-key", "2026-10-21"))
+            self.assertEqual(sent["output_config"]["format"]["schema"]["additionalProperties"], False)
+            for who in ("parent", "student", "alemitu", "accountant"):
+                self.ok(self.as_(who).post("/api/ai/message", body, format="json"), 403)
+            self.ok(boss.put("/api/ai", {"monthly_limit": 1}, format="json"))
+            self.assertIn("used up", str(self.ok(desk.post("/api/ai/message", body, format="json"), 400)))
+            self.ok(boss.put("/api/ai", {"monthly_limit": 50, "on": False}, format="json"))
+            self.assertIn("off", str(self.ok(desk.post("/api/ai/message", body, format="json"), 400)))
+            self.assertEqual(len(self.sent), 1)
+        self.ok(boss.put("/api/ai", {"on": True}, format="json"))
+        # A failure of the service costs the school nothing and shows no secret.
+        for error in (OSError("no route"), *[urllib.error.HTTPError("u", c, "x", {}, io.BytesIO(b"secret detail")) for c in (400, 401, 404, 429, 529)]):
+            with patch("assistant.client.OPENER.open", side_effect=error):
+                text = str(self.ok(desk.post("/api/ai/message", body, format="json"), 400))
+                self.assertNotIn("secret", text)
+                self.assertNotIn("test-key", text)
+        self.assertEqual(self.ok(boss.get("/api/ai"))["used"], 1)
+        # Half an answer, or a wrong one, is never shown. It counts, because it was paid for.
+        for data, stop in ((good, "max_tokens"), (good, "refusal"), ("not json", "end_turn")):
+            with self.answer(data, stop):
+                self.ok(desk.post("/api/ai/message", body, format="json"), 400)
+        self.assertEqual((self.ok(boss.get("/api/ai"))["used"], AiUse.objects.filter(counts=False).count()), (4, 6))
+        with override_settings(AI_KEY=""):
+            self.assertFalse(self.ok(boss.get("/api/ai"))["ready"])
+            self.ok(boss.put("/api/ai", {"on": True}, format="json"), 400)
+            self.ok(desk.post("/api/ai/message", body, format="json"), 400)
+
+    def test_superadmin_enters_the_key_in_the_portal(self):
+        import tempfile
+        from pathlib import Path
+
+        from assistant.client import key
+
+        boss = User.objects.create(username="top", school=None)
+        UserRole.objects.create(user=boss, role="platform")
+        User.all_schools.filter(pk=boss.pk).update(school=None)
+        top, good = self.as_("top"), "sk-ant-api03-" + "a" * 40
+        with override_settings(AI_KEY="", AI_KEY_FILE=Path(tempfile.mkdtemp()) / "ai.key"):
+            for who in ("admin", "principal", "parent"):
+                for call in ("get", "put", "post"):
+                    self.ok(getattr(self.as_(who), call)("/api/ai/platform", {"key": good}, format="json"), 403)
+            self.ok(top.post("/api/ai/platform"), 400)
+            for bad in ("hello", "sk-ant-short", good + " x", good + "\n\rX: y"):
+                self.ok(top.put("/api/ai/platform", {"key": bad}, format="json"), 400)
+            saved = top.put("/api/ai/platform", {"key": f" {good}\n"}, format="json")
+            self.assertTrue(self.ok(saved)["key"])
+            self.assertNotIn(good, saved.content.decode() + str(list(AuditLog.all_schools.values_list("summary", "after"))))
+            self.assertEqual(key(), good)
+            with self.answer({"answer": "yes"}):
+                self.assertTrue(self.ok(top.post("/api/ai/platform"))["ok"])
+                self.assertEqual(self.sent[0][0].get_header("Authorization"), f"Bearer {good}")
+            self.assertTrue(self.ok(self.as_("principal").get("/api/ai"))["ready"])
+            self.ok(top.put("/api/ai/platform", {"key": ""}, format="json"))
+            self.assertFalse(self.ok(self.as_("principal").get("/api/ai"))["ready"])
+        self.ok(top.put("/api/ai/platform", {"key": good}, format="json"), 400)  # backend/.env wins
+
+    def test_message_hides_people(self):
+        child = Student.objects.first()
+        full = f"{child.first_name} {child.father_name}"
+        note = f"Tell the family of {full} to call 0911 223344 or office@school.et before 2027-01-12"
+
+        def reply(sent):
+            text = sent["messages"][0]["content"]
+            self.assertNotIn(full, text)
+            self.assertNotIn("0911", text)
+            self.assertNotIn("office@", text)
+            self.assertIn("2027-01-12", text)
+            return {"versions": [{"language": "Amharic", "title": "", "text": "[NAME3] [CONTACT1]"}, {"language": "Afaan Oromo", "title": "", "text": "Maatii [NAME3], [CONTACT1] [CONTACT2] bilbilaa."}]}
+
+        with self.answer(reply):
+            made = self.ok(self.as_("principal").post("/api/ai/message", {"note": note, "languages": ["om", "am"]}, format="json"))["versions"]
+        self.assertEqual([v["language"] for v in made], ["om", "am"])
+        self.assertIn(full, made[0]["text"])
+        self.assertIn("0911 223344", made[0]["text"])
+        self.assertEqual((made[0]["lost"], made[1]["lost"]), ([], ["office@school.et"]))
+        for bad in ({"note": "x"}, {"languages": []}, {"languages": ["fr"]}, {"note": "a" * 1501}):
+            self.ok(self.as_("principal").post("/api/ai/message", {"note": note, "languages": ["en"], **bad}, format="json"), 400)
+
+    def test_comments_send_no_name_and_save_nothing(self):
+        boss = self.as_("principal")
+        section = Section.objects.filter(year=self.year, homeroom_teacher__username="alemitu").first()
+        term, rows = self.year.terms.first(), list(Enrollment.objects.filter(section=section, status="active").select_related("student"))
+        sheet = MarkSheet.objects.filter(term=term, assignment__section=section).first()
+        SubjectResult.objects.filter(sheet__assignment__section=section).delete()
+        for e in rows[:2]:
+            SubjectResult.objects.create(sheet=sheet, enrollment=e, status="complete", total=81, earned=81, letter="B", passed=True)
+        body = {"section": section.pk, "term": term.pk, "language": "en", "enrollments": [e.pk for e in rows[:3]]}
+
+        def reply(sent):
+            text = sent["system"] + sent["messages"][0]["content"]
+            for e in rows:
+                self.assertNotIn(e.student.father_name + " ", text)
+                self.assertNotIn(e.student.student_no, text)
+            return {"comments": [{"student": 1, "comment": "[NAME] works well."}, {"student": 2, "comment": "x" * 400}, {"student": 9, "comment": "nobody"}]}
+
+        before = list(TermResult.objects.values_list("pk", "comment"))
+        with self.answer(reply):
+            made = self.ok(self.as_("alemitu").post("/api/ai/comments", body, format="json"))
+            self.assertEqual(made["rows"], [{"enrollment": rows[0].pk, "comment": f"{rows[0].student.first_name} works well."}])
+            self.assertEqual(set(made["left"]), {rows[1].pk, rows[2].pk})
+            other = Enrollment.objects.exclude(section=section).first().pk
+            self.ok(boss.post("/api/ai/comments", {**body, "enrollments": [other]}, format="json"), 400)
+            self.ok(boss.post("/api/ai/comments", {**body, "enrollments": [rows[2].pk]}, format="json"), 400)  # no marks
+            self.ok(self.as_("bikila").post("/api/ai/comments", body, format="json"), 403 if section.homeroom_teacher.username != "bikila" else 200)
+            self.ok(self.as_("registrar").post("/api/ai/comments", body, format="json"), 403)
+            self.assertEqual(len(self.sent), 1)
+        self.assertEqual(list(TermResult.objects.values_list("pk", "comment")), before)
+
+    def test_website_design_is_a_suggestion(self):
+        from connect.models import Website, WebPost
+        from connect.website import default_design
+
+        boss = self.as_("principal")
+        picture = WebPost.objects.create(kind="design", title="Yard", date=timezone.localdate(), image="x.png").pk
+        design = default_design(School.get())
+        design["hero"]["image"] = picture
+        design["blocks"][0:0] = [{"id": "text-1", "type": "text", "title": "Old", "text": "Old", "image": picture, "side": "left", "tone": "plain", "on": True}, {"id": "team", "type": "people", "title": "Team", "people": [{"name": "Almaz", "role": "Director", "image": None}]},
+                                 {"id": "go", "type": "buttons", "title": "", "buttons": [{"title": "Library", "url": "/library"}, {"title": "Ministry", "url": "moe.gov.et"}]}]
+        section = lambda **x: {"id": "", "type": "text", "title": "T", "tone": "plain", "text": "", "items": [], **x}
+
+        def reply(sent):
+            self.assertNotIn("Almaz", sent["messages"][0]["content"])
+            return {"look": "friendly", "theme": "teal", "header": "dark", "notice": "", "hero": {"style": "split", "title": "Joy", "text": "<script>x</script>", "button": "Apply"},
+                    "sections": [section(id="text-1", title="New", text="New words"), section(type="faq", items=[{"title": "When?", "text": "Soon"}]), section(type="news", id="text-1")]}
+
+        body = {"wish": "Make it friendly for children", "language": "en", "design": design}
+        before = Website.objects.first() and Website.objects.first().draft
+        with self.answer(reply):
+            made = self.ok(boss.post("/api/ai/website", body, format="json"))["design"]
+            for who in ("director", "registrar", "alemitu", "parent"):
+                self.ok(self.as_(who).post("/api/ai/website", body, format="json"), 403)
+            self.ok(boss.post("/api/ai/website", {**body, "wish": ""}, format="json"), 400)
+        kinds = [b["type"] for b in made["blocks"]]
+        self.assertEqual((made["look"], made["hero"]["image"], made["hero"]["title"]), ("friendly", picture, "Joy"))
+        self.assertEqual(kinds, ["text", "people", "buttons", "faq", "news"])
+        self.assertEqual((made["blocks"][0]["image"], made["blocks"][0]["text"], made["blocks"][1]["people"][0]["name"]), (picture, "New words", "Almaz"))
+        self.assertEqual(made["blocks"][2]["buttons"][1]["url"], "https://moe.gov.et")
+        self.assertEqual(Website.objects.first() and Website.objects.first().draft, before)  # nothing is saved
+        for bad in ("javascript:alert(1)", "//evil.com", "https://a@evil.com", "data:text/html,x", "/\\evil.com", "https://nodot"):
+            self.ok(boss.put("/api/website", {"design": {**design, "blocks": [{"type": "buttons", "buttons": [{"title": "x", "url": bad}]}]}}, format="json"), 400)
+
+    def test_questions_are_checked_and_not_saved(self):
+        from learning.models import Question
+
+        q = lambda **x: {"text": "2 + 2?", "options": ["3", "4", "5", "6"], "right": 1, "why": "Two and two.", **x}
+        body = {"subject": Curriculum.objects.first().subject_id, "grade_level": GradeLevel.objects.get(order=9).pk, "topic": "Addition", "count": 5, "language": "en"}
+        before = Question.objects.count()
+        with self.answer({"questions": [q(), q(options=["1", "1", "2", "3"]), q(right=4), q(options=["1", "2"]), q(text=" ")]}):
+            made = self.ok(self.as_("alemitu").post("/api/ai/questions", body, format="json"))
+            self.assertEqual((len(made["questions"]), made["questions"][0]["correct"]), (1, [1]))
+            for bad in ({"count": 11}, {"topic": ""}, {"lesson": "a" * 12001}, {"language": "xx"}):
+                self.ok(self.as_("alemitu").post("/api/ai/questions", {**body, **bad}, format="json"), 400)
+            self.ok(self.as_("registrar").post("/api/ai/questions", body, format="json"), 403)
+        self.assertEqual(Question.objects.count(), before)
+        # The teacher adds the good one through the normal door.
+        good = made["questions"][0]
+        self.ok(self.as_("alemitu").post("/api/questions", {"subject": body["subject"], "grade_level": body["grade_level"], "text": good["text"], "options": good["options"], "correct": good["correct"], "marks": 1}, format="json"), 201)
+
+
 # The two classes above borrow the setup, not the tests, of the classes they extend.
-for own, base in ((SchoolDayTests, OfficeTests), (OfficeApprovalTests, ManySchoolsTests)):
+for own, base in ((SchoolDayTests, OfficeTests), (OfficeApprovalTests, ManySchoolsTests), (AssistantTests, OfficeTests)):
     for name in [n for n in vars(base) if n.startswith("test_")]:
         setattr(own, name, None)
+
+
+class WholeSchoolLifeTests(TestCase):
+    """One child from Nursery to the Grade 12 certificate, fifteen school years, only through the actions staff use."""
+
+    def ok(self, response, code=200):
+        self.assertEqual(response.status_code, code, getattr(response, "data", response.content[:300]))
+        return getattr(response, "data", response)
+
+    def as_(self, name):
+        client = APIClient()
+        client.force_login(User.all_schools.get(username=name))
+        return client
+
+    def on(self, day, hour=9):
+        """The system believes it is this day."""
+        from unittest.mock import patch
+
+        moment = datetime.datetime(day.year, day.month, day.day, hour, tzinfo=datetime.timezone.utc)
+        return patch("django.utils.timezone.now", lambda: moment)
+
+    def setUp(self):
+        from django.core.management import call_command
+        from network.models import Area
+
+        with override_settings(DEBUG=True):
+            call_command("setup_platform", stdout=io.StringIO())
+        User.all_schools.get_or_create(username="superadmin")
+        with self.on(D(2026, 8, 20)):
+            boss = self.as_("superadmin")
+            made = self.ok(boss.post("/api/schools", {"name": "Long Way School", "code": "LONG", "ownership": "private", "from_level": -2, "to_level": 12, "area": Area.objects.filter(kind="woreda").first().pk, "admin_username": "long.admin"}, format="json"), 201)
+        self.school = School.objects.get(pk=made["id"])
+        with in_school(self.school):
+            for name, role in (("long.boss", "principal"), ("long.dean", "director"), ("long.desk", "registrar"), ("long.money", "accountant"), ("long.teach", "teacher")):
+                u = User.objects.create(username=name, first_name=name[5:].title(), last_name="Test", school=self.school)
+                UserRole.objects.create(user=u, role=role)
+            # The school plans 2019 E.C. itself, so the year made with the school is set to those days.
+            year = AcademicYear.objects.get()
+            AcademicYear.objects.filter(pk=year.pk).update(name="2019 E.C.", start_date=D(2026, 9, 14), end_date=D(2027, 7, 7))
+            Term.objects.filter(year=year, sequence=1).update(start_date=D(2026, 9, 14), end_date=D(2027, 1, 31))
+            Term.objects.filter(year=year, sequence=2).update(start_date=D(2027, 2, 8), end_date=D(2027, 7, 7))
+
+    def test_nursery_to_graduation(self):
+        from connect.jobs import daily
+        from finance.models import FeeHead, FeePlan, Invoice
+        from network.models import PublicExam
+
+        student = None
+        for n, order in enumerate(range(-2, 13)):
+            if connection.vendor == "postgresql":
+                # PostgreSQL does this by itself for saved data, but not inside the one long transaction of a test.
+                with connection.cursor() as cursor:
+                    cursor.execute("ANALYZE")
+            start = 2026 + n
+            day = lambda m, d: D(start if m > 8 else start + 1, m, d)
+            with in_school(self.school):
+                year = AcademicYear.objects.get(name=f"{2019 + n} E.C.")
+                grade = GradeLevel.objects.get(order=order)
+            with self.on(day(9, 1)):
+                admin, boss, dean, desk, money = (self.as_(f"long.{x}") for x in ("admin", "boss", "dean", "desk", "money"))
+                if n == 0:  # once: sections for every grade, subjects with teachers, fees
+                    with in_school(self.school):
+                        levels = list(GradeLevel.objects.all())
+                        streams = {s.name: s.pk for s in __import__("academics.models", fromlist=["Stream"]).Stream.objects.all()}
+                        teacher = User.objects.get(username="long.teach").pk
+                        head = FeeHead.objects.create(name="Tuition").pk
+                    for g in levels:
+                        for name, stream in zip("AB", streams.values() if g.uses_streams else [None]):
+                            s = self.ok(dean.post("/api/sections", {"year": year.pk, "grade_level": g.pk, "stream": stream, "name": name, "capacity": 40, "homeroom_teacher": teacher}, format="json"), 201)
+                            self.ok(dean.post("/api/assignments/fill", {"section": s["id"]}, format="json"))
+                    with in_school(self.school):
+                        TeachingAssignment.objects.update(teacher=teacher)
+                    period = self.ok(admin.post("/api/registration-periods", {"year": year.pk, "opens": str(day(8, 25).replace(year=2026)), "closes": str(day(9, 30))}, format="json"), 201)
+                    self.ok(admin.post("/api/registration-duties", {"period": period["id"], "teacher": teacher, "grades": [levels[0].pk, levels[1].pk]}, format="json"), 201)
+                    self.ok(money.post("/api/fee-plans", {"year": year.pk, "name": "Registration", "kind": "registration", "due_date": str(day(9, 20)), "lines": [{"head": head, "amount": "500"}]}, format="json"), 201)
+                    months = self.ok(money.get(f"/api/fee-plans/monthly?year={year.pk}"))
+                    self.assertEqual(self.ok(money.post("/api/fee-plans/monthly", {"year": year.pk, "months": [m["id"] for m in months], "due_day": 10, "lines": [{"head": head, "amount": "1000"}]}, format="json"), 201)["plans"], len(months))
+                    made = self.ok(self.as_("long.teach").post("/api/students", {"first_name": "Hawi", "father_name": "Tolasa", "sex": "F", "birth_date": "2023-03-04", "year": year.pk, "grade_level": grade.pk, "guardian_name": "Tolasa Bekele", "guardian_phone": "0911556677", "guardian_relationship": "father"}, format="json"), 201)
+                    student = made["student"]
+                    self.assertEqual([f["name"] for f in made["fees"]], ["Registration"])
+                with in_school(self.school):
+                    e = Enrollment.objects.get(student=student, year=year)
+                    self.assertEqual((e.grade_level.order, e.status, e.student.enrollments.count()), (order, "active", n + 1))
+                if grade.uses_streams and not e.section_id:  # entering Grade 11 the student chooses a stream
+                    with in_school(self.school):
+                        natural = Section.objects.get(year=year, grade_level=grade, stream__name="Natural Science").pk
+                    self.ok(desk.post(f"/api/enrollments/{e.pk}/place", {"section": natural}, format="json"))
+                elif not e.section_id:
+                    self.assertEqual(self.ok(desk.post("/api/enrollments/auto-place", {"year": year.pk}, format="json")), {"placed": 1, "left": 0})
+                if year.status == "planned":
+                    self.ok(boss.post(f"/api/years/{year.pk}/activate"))
+                with in_school(self.school):
+                    e.refresh_from_db()
+                    self.assertIsNotNone(e.section_id, grade)
+            # Attendance, and the fee of every month: billed on its day, then paid.
+            with self.on(day(10, 5)):
+                self.ok(self.as_("long.teach").put("/api/attendance", {"section": e.section_id, "date": str(day(10, 5) if day(10, 5).weekday() != 6 else day(10, 4)), "rows": [{"enrollment": e.pk, "status": "present"}]}, format="json"))
+            for month in (9, 10, 11, 12, 1, 2, 3, 4, 5, 6, 7):
+                with self.on(day(month, 5)), in_school(self.school):
+                    daily()
+            with self.on(day(7, 5)):
+                money = self.as_("long.money")
+                account = self.ok(money.get(f"/api/fees/student/{student}"))
+                self.ok(money.post("/api/payments", {"student": student, "amount": str(account["balance"]), "method": "cash", "key": f"year-{start}-key"}, format="json"), 201)
+                with in_school(self.school):
+                    mine = Invoice.objects.filter(enrollment=e)
+                    self.assertEqual((mine.filter(plan__kind="registration").count(), mine.filter(plan__kind="monthly").count(), mine.filter(balance__gt=0).count()), (1, FeePlan.objects.filter(year=year, kind="monthly").count(), 0), year)
+                    self.assertGreaterEqual(mine.count(), 11)
+            # Two semesters: marks, review, approval, publication.
+            for term in range(2):
+                with self.on(day(1, 30) if term == 0 else day(7, 6)):
+                    teach, dean, boss = self.as_("long.teach"), self.as_("long.dean"), self.as_("long.boss")
+                    with in_school(self.school):
+                        t = year.terms.order_by("sequence")[term]
+                        others = Section.objects.filter(year=year).exclude(pk=e.section_id)
+                        others.update(capacity=40)
+                    self.ok(dean.post("/api/sheets/prepare", {"term": t.pk}, format="json"))
+                    with in_school(self.school):
+                        sheets = list(MarkSheet.objects.filter(term=t, assignment__section=e.section_id).prefetch_related("assessments"))
+                    self.assertTrue(sheets, grade)
+                    for sheet in sheets:
+                        with in_school(self.school):
+                            cells = [{"enrollment": e.pk, "assessment": a.pk, "status": "scored", "score": str(a.max_mark * Decimal("0.8"))} for a in sheet.assessments.all()]
+                        self.ok(teach.put(f"/api/sheets/{sheet.pk}/marks", {"marks": cells}, format="json"))
+                        for who, step in ((teach, "submit"), (dean, "review"), (boss, "approve")):
+                            self.ok(who.post(f"/api/sheets/{sheet.pk}/move", {"step": step}, format="json"))
+                    self.ok(boss.post("/api/results/section/publish", {"section": e.section_id, "term": t.pk}, format="json"))
+            with self.on(day(7, 7), 12):
+                boss, desk, platform = self.as_("long.boss"), self.as_("long.desk"), self.as_("superadmin")
+                if order in (6, 8, 12):
+                    subjects = self.ok(platform.get("/api/network/options"))["exam_subjects"][order]
+                    exam = self.ok(platform.post("/api/public-exams", {"grade": order, "ec_year": 2019 + n, "name": f"Grade {order} exam", "subjects": subjects, "state": "registration"}, format="json"), 201)["id"]
+                    self.ok(desk.post("/api/candidates", {"exam": exam, "enrollments": [e.pk]}, format="json"), 201)
+                    if order != 12:  # without the result nobody moves on
+                        self.ok(boss.post("/api/promotion/calculate", {"section": e.section_id}, format="json"))
+                        self.ok(boss.post("/api/promotion/approve", {"section": e.section_id}, format="json"), 400)
+                    self.ok(platform.patch(f"/api/public-exams/{exam}", {"state": "results"}, format="json"))
+                    row = self.ok(desk.get(f"/api/candidates?exam={exam}"))["rows"][0]["candidate"]
+                    papers = [s for s in subjects if s.get("stream") in (None, "", "Natural Science")]
+                    self.ok(desk.put("/api/candidates", {"exam": exam, "rows": [{"id": row["id"], "registration_no": "1", "scores": {s["name"]: 75 * s["max"] / 100 for s in papers}}]}, format="json"))
+                    if order == 12:
+                        self.ok(desk.patch(f"/api/candidates/{row['id']}", {"path": "university", "institution": "ASTU"}, format="json"))
+                self.ok(boss.post("/api/promotion/calculate", {"section": e.section_id}, format="json"))
+                self.assertEqual(self.ok(boss.post("/api/promotion/approve", {"section": e.section_id}, format="json")), {"approved": 1, "incomplete": 0})
+                if order < 12:
+                    new = self.ok(boss.post(f"/api/years/{year.pk}/copy", {"name": f"{2020 + n} E.C.", "start_date": str(D(start + 1, 9, 14)), "end_date": str(D(start + 2, 7, 7))}, format="json"), 201)
+                    with in_school(self.school):
+                        self.assertEqual(FeePlan.objects.filter(year=new["id"]).count(), FeePlan.objects.filter(year=year).count())
+                        self.assertTrue(FeePlan.objects.filter(year=new["id"], kind="monthly", name__contains=f"{2020 + n}").exists())
+                moved = self.ok(boss.post("/api/promotion/apply", {"section": e.section_id}, format="json"))
+                self.assertEqual((moved["moved"], moved["graduated"]), (0, 1) if order == 12 else (1, 0))
+                steps = self.ok(boss.get("/api/year-steps"))
+                left = [s["title"] for g in steps["groups"] for s in g["steps"] if s["state"] != "done"]
+                self.assertEqual(set(left) - {"Registration period and its teachers", "Next school year created"}, {"Year closed"}, grade)
+                self.ok(boss.post(f"/api/years/{year.pk}/close"))
+        with self.on(D(2041, 7, 7), 13):
+            boss = self.as_("long.boss")
+            way = self.ok(boss.get(f"/api/journey/{student}"))
+            self.assertEqual((way["done"], len(way["levels"]), way["student"]["status"]), (15, 15, "graduated"))
+            self.assertTrue(all(len(g["rows"]) == 1 and g["rows"][0]["fees"]["balance"] == 0 and g["rows"][0]["fees"]["months"] == g["rows"][0]["fees"]["months_paid"] for g in way["levels"]))
+            self.assertEqual([g["name"] for g in way["levels"] if g["rows"][0]["exam"]], ["Grade 6", "Grade 8", "Grade 12"])
+            self.assertEqual(way["levels"][-1]["rows"][0]["exam"]["institution"], "ASTU")
+            for path in (f"/api/transcripts/{student}", f"/api/papers/transcript?student={student}"):
+                self.assertTrue(boss.get(path).content.startswith(b"%PDF"))
+            with in_school(self.school):
+                leaving = __import__("operations.models", fromlist=["x"]).CertificateTemplate.objects.first().pk
+            self.ok(self.as_("long.desk").post("/api/certificates", {"student": student, "template": leaving}, format="json"), 201)
+            import json
+            import os
+
+            if os.getenv("WAY"):
+                open(os.environ["WAY"], "w").write(json.dumps(way, default=str))

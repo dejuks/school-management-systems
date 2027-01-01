@@ -106,7 +106,7 @@ export function SessionFrame({ children }: { children: ReactNode }) {
             <div><b>{user.name}</b><div className="quiet">{user.username}</div></div>
             <Link href="/account">Password and colours</Link>
             {has(...STAFF) && <Link href="/payslips">My payslips</Link>}
-            {!above && <Link href={`/site?school=${school.code}`}>School website</Link>}
+            {!above && (school.website || has("admin", "principal")) && <Link href={`/site?school=${school.code}`}>School website</Link>}
             <select aria-label="Language" value={user.language} onChange={async (e) => { await api("auth/me", "PATCH", { language: e.target.value }); refresh(); }}>{LANGUAGES.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
             <button onClick={async () => { await api("auth/logout", "POST"); location.href = "/login"; }}>{t("Sign out")}</button>
           </div>}

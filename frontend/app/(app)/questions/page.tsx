@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { AiQuestions } from "@/components/ai";
 import { useSession } from "@/components/session";
 import { Field, Head, Loading, Select, useAction, useUrlState } from "@/components/ui";
 import { api, num, query, useApi, type Data } from "@/lib/api";
@@ -19,8 +20,9 @@ export default function Questions() {
   return (
     <>
       <Head title="Question bank" />
+      <AiQuestions subjects={subjects.data ?? []} grades={grades.data ?? []} onAdded={list.reload} onChange={(q) => { setForm({ ...BLANK, ...q }); document.getElementById("question-form")?.scrollIntoView({ block: "center" }); }} />
       <div className="split">
-        <form className="panel" onSubmit={(e) => { e.preventDefault(); run(async () => { await api(form.id ? `questions/${form.id}` : "questions", form.id ? "PATCH" : "POST", { ...form, grade_level: form.grade_level || null }); setForm({ ...BLANK, subject: form.subject, grade_level: form.grade_level }); await list.reload(); return "Saved."; }); }}>
+        <form className="panel" id="question-form" onSubmit={(e) => { e.preventDefault(); run(async () => { await api(form.id ? `questions/${form.id}` : "questions", form.id ? "PATCH" : "POST", { ...form, grade_level: form.grade_level || null }); setForm({ ...BLANK, subject: form.subject, grade_level: form.grade_level }); await list.reload(); return "Saved."; }); }}>
           <h2>{form.id ? "Change question" : "Add question"}</h2>{note}
           <div className="form">
             <Field label="Subject"><Select required value={form.subject} empty="Choose" onChange={(v) => setForm({ ...form, subject: v })} options={subjects.data ?? []} /></Field><Field label="Grade"><Select value={form.grade_level} empty="Any grade" onChange={(v) => setForm({ ...form, grade_level: v })} options={grades.data ?? []} /></Field>

@@ -358,6 +358,8 @@ class StudentViewSet(BaseViewSet):
         first = StudentEvent.objects.filter(student=OuterRef("pk"), kind="enrolled").order_by("id")
         user = self.request.user
         teacher = self.action == "list" and only_teaches(user)
+        if self.action in ("list", "export") and not teacher and not any(params.get(k) for k in ("section", "grade_level", "unplaced")) and len(params.get("q", "").strip()) < 2:
+            return super().get_queryset().none()  # nobody gets the whole register: choose a grade or a section, or search for a name
         shown = self.chosen_by_teacher(user, params) if teacher else visible_students(user).values("pk")
         qs = super().get_queryset().filter(pk__in=shown).annotate(
             by_first=Subquery(first.values("by__first_name")[:1]), by_last=Subquery(first.values("by__last_name")[:1]))

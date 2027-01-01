@@ -5,6 +5,7 @@ import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { api, birr, num, query, useApi, type Data } from "@/lib/api";
 import { today } from "@/lib/dates";
 import { useSession } from "./session";
+import { AiWriter } from "./ai";
 import { Field, Loading, Records, Select, StudentSearch, Tag, useAction, useUrlState, type FieldSpec } from "./ui";
 
 type Spec = FieldSpec & { from?: string; fromLabel?: string };
@@ -126,14 +127,16 @@ function Posts() {
   const { date } = useSession();
   const list = useApi("web-posts");
   const { busy, run, note } = useAction();
+  const [words, setWords] = useState({ title: "", text: "" });
   return (
     <div className="split">
-      <form className="panel" onSubmit={(e) => { e.preventDefault(); const form = e.currentTarget, body = new FormData(form); if (!(body.get("image") as File)?.size) body.delete("image"); run(async () => { await api("web-posts", "POST", body); form.reset(); await list.reload(); return "Published on the website."; }); }}>
+      <form className="panel" onSubmit={(e) => { e.preventDefault(); const form = e.currentTarget, body = new FormData(form); if (!(body.get("image") as File)?.size) body.delete("image"); run(async () => { await api("web-posts", "POST", body); form.reset(); setWords({ title: "", text: "" }); await list.reload(); return "Published on the website."; }); }}>
         <h2>Add to the website</h2>{note}
+        <AiWriter form="web" current={words.text} onUse={(text, title) => setWords({ title: title || words.title, text })} />
         <div className="form">
-          <Field label="Type"><select name="kind"><option value="news">News</option><option value="event">Event</option><option value="gallery">Gallery picture</option><option value="banner">Banner picture</option></select></Field>
-          <Field label="Title"><input name="title" required maxLength={160} /></Field><Field label="Date" help="Appears on the website from this day."><input name="date" type="date" required defaultValue={today()} /></Field>
-          <Field label="Text (optional)"><textarea name="text" /></Field><Field label="Picture" help="JPG or PNG, up to 5 MB"><input name="image" type="file" accept=".jpg,.jpeg,.png" /></Field></div>
+          <Field label="Type"><select name="kind"><option value="news">News</option><option value="event">Event</option><option value="gallery">Gallery picture</option></select></Field>
+          <Field label="Title"><input name="title" required maxLength={160} value={words.title} onChange={(e) => setWords({ ...words, title: e.target.value })} /></Field><Field label="Date" help="Appears on the website from this day."><input name="date" type="date" required defaultValue={today()} /></Field>
+          <Field label="Text (optional)"><textarea name="text" value={words.text} onChange={(e) => setWords({ ...words, text: e.target.value })} /></Field><Field label="Picture" help="JPG or PNG, up to 5 MB"><input name="image" type="file" accept=".jpg,.jpeg,.png" /></Field></div>
         <button className="main-button" style={{ marginTop: "1rem" }} disabled={busy}>Publish</button></form>
       <section className="panel"><h2>News and pictures</h2>{!list.data ? <Loading error={list.error} /> : <div className="scroll"><table><thead><tr><th>Title</th><th>Type</th><th>Date</th><th /></tr></thead><tbody>{list.data.map((p: Data) => <tr key={p.id}><td><b>{p.title}</b>{p.has_image && <> <a href={`/api/public/image/${p.id}`} target="_blank">Picture</a></>}</td><td>{p.kind_label}</td><td>{date(p.date)}</td><td><button className="small-button danger" disabled={busy} onClick={() => confirm(`Delete ${p.title}?`) && run(async () => { await api(`web-posts/${p.id}`, "DELETE"); await list.reload(); return "Deleted."; })}>Delete</button></td></tr>)}</tbody></table></div>}</section>
     </div>
@@ -193,7 +196,7 @@ export const MODULES: Record<string, Config> = {
     { key: "cards", label: "ID cards", roles: OPS, render: () => <PrintBy kind="cards" /> },
     { key: "admit", label: "Admit cards", roles: [...OPS, "director"], render: () => <PrintBy kind="admit" /> },
   ] },
-  website: { title: "Website", note: "What you write here is public, at the address /site.", tabs: [
+  website: { title: "Website", note: "What you write here is public when the website is on.", tabs: [
     { key: "pages", label: "Pages", list: { path: "web-pages", title: "Pages", singular: "page", write: HR, split: false, fields: [{ key: "title", label: "Title" }, { key: "slug", label: "Address", help: "Small letters, numbers and -. For example about" }, { key: "order", label: "Order in the menu", type: "number", step: "1", value: 1 }, { key: "text", label: "Text", type: "textarea", help: "An empty line starts a new paragraph." }, { key: "in_menu", label: "Show in the menu", type: "checkbox", value: true }, { key: "published", label: "Published", type: "checkbox", value: true }], columns: [["Title", (r) => <b>{r.title}</b>], ["Address", (r) => <SiteLink slug={r.slug} />], ["Order", "order", true], ["Status", (r) => <Tag state={r.published ? "published" : "draft"} />]] } },
     { key: "posts", label: "News and pictures", render: Posts },
   ] },

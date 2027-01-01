@@ -12,16 +12,13 @@ from django.http import FileResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import mixins, serializers, viewsets
-from rest_framework.decorators import action, api_view, permission_classes
-from rest_framework.permissions import AllowAny
+from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
 
 from academics.models import School
-from network.views import logo_url
 from accounts.api import STAFF, Pages, RolePermission, audit, fail, require, snapshot
 from accounts.crud import AutoSerializer, auto_serializer, crud
 from accounts.models import Role, User
-from campuslife.models import Event
 from students.models import Enrollment, StudentGuardian
 
 from . import phone
@@ -313,41 +310,12 @@ class WebPostViewSet(crud(WebPost, read=WEB, write=WEB, serializer=WebPostSerial
                 fail("The picture must be a JPG or PNG file, up to 5 MB.")
             upload.name = "picture" + (".png" if head == b"\x89PNG" else ".jpg")
             extra["image"] = upload
-        elif serializer.validated_data["kind"] in ("gallery", "banner"):
+        elif serializer.validated_data["kind"] in ("gallery", "banner", "design"):
             fail("Choose a picture.")
         audit(self.request, "web_post_add", serializer.save(**extra))
 
 
-@api_view(["GET"])
-@permission_classes([AllowAny])
-def public_site(request):
-    school = School.get()
-    posts = WebPost.objects.filter(published=True, date__lte=timezone.localdate())
-    row = lambda p: {"id": p.pk, "title": p.title, "text": p.text, "date": p.date, "image": bool(p.image)}
-    events = Event.objects.filter(audience="all", end__gte=timezone.localdate())[:6]
-    return Response({
-        "school": {"name": school.name, "code": school.code, "logo": logo_url(school), "theme": school.theme, "levels": school.levels_label, "latitude": school.latitude, "longitude": school.longitude, "motto": school.motto, "phone": school.phone, "email": school.email, "calendar": school.calendar, "address": ", ".join(p for p in (school.kebele, school.woreda, school.zone, school.region) if p)},
-        "open": school.accept_applications, "menu": list(WebPage.objects.filter(published=True, in_menu=True).values("title", "slug")),
-        "banner": [row(p) for p in posts.filter(kind="banner")[:1]], "news": [row(p) for p in posts.filter(kind__in=["news", "event"])[:12]], "gallery": [row(p) for p in posts.filter(kind="gallery")[:24]],
-        "events": [{"id": e.pk, "title": e.title, "start": e.start} for e in events],
-    })
-
-
-@api_view(["GET"])
-@permission_classes([AllowAny])
-def public_page(request, slug):
-    page = get_object_or_404(WebPage, slug=slug, published=True)
-    return Response({"title": page.title, "text": page.text})
-
-
-@api_view(["GET"])
-@permission_classes([AllowAny])
-def public_image(request, pk):
-    post = get_object_or_404(WebPost.all_schools.exclude(image=""), pk=pk, published=True, school__active=True)
-    response = FileResponse(post.image.open("rb"), content_type="image/png" if post.image.name.endswith(".png") else "image/jpeg")
-    response["Cache-Control"] = "public, max-age=3600"
-    response["X-Content-Type-Options"] = "nosniff"
-    return response
+# The pages that visitors see, and the design behind them, are in connect/website.py.
 
 
 # ---------- Backup ----------

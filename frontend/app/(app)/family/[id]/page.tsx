@@ -2,6 +2,7 @@
 
 import { useParams } from "next/navigation";
 import { ResultsView } from "@/components/results-view";
+import { Journey } from "@/components/journey";
 import { ExamPath } from "@/components/school-bits";
 import { useSession } from "@/components/session";
 import { StudentFees } from "@/components/student-fees";
@@ -19,8 +20,8 @@ export default function FamilyPage() {
   return (
     <>
       <Head title={child.full_name} back={["/", has("parent") ? "my children" : "home"]} note={`${child.student_no}, ${child.current?.section ?? child.current?.grade ?? "not enrolled"}`} />
-      <Tabs items={[["results", "Results"], ["exams", "Grade 6, 8, 12 exams"], ["fees", "Fees"]]} value={get("tab")} onPick={(k) => set({ tab: k })} />
-      {get("tab") === "fees" ? <StudentFees student={child.id} /> : get("tab") === "exams" ? <ExamPath student={child.id} /> : <ResultsView student={child.id} />}
+      <Tabs items={[["results", "Results"], ["exams", "Grade 6, 8, 12 exams"], ["fees", "Fees"], ["way", "All grades"]]} value={get("tab")} onPick={(k) => set({ tab: k })} />
+      {get("tab") === "fees" ? <StudentFees student={child.id} /> : get("tab") === "way" ? <Journey student={child.id} /> : get("tab") === "exams" ? <ExamPath student={child.id} /> : <ResultsView student={child.id} />}
     </>
   );
 }

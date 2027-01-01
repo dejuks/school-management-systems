@@ -9,7 +9,7 @@ from django.utils import timezone
 from academics.models import AcademicYear, TeachingAssignment
 from accounts.tenancy import UNSET, in_school
 from accounts.models import User
-from connect.models import Task, WebPage, WebPost
+from connect.models import Task, WebPage, WebPost, Website
 from hr.models import Department, Designation, LeaveRequest, LeaveType, SalaryItem, StaffProfile
 from learning.models import Course, CourseLesson, LiveClass, OnlineExam, Question, Topic
 from operations.models import Complaint, Hostel, Incident, IncidentType, Item, ItemCategory, Rider, Room, Route, Stay, StockIn, StockOut, Stop, Store, Supplier, Vehicle
@@ -95,6 +95,7 @@ class Command(BaseCommand):
         CourseLesson.objects.create(course=course, order=2, title="Solving an equation", text="Do the same thing on both sides until the letter is alone.\n\n3x = 21\nx = 21 / 3\nx = 7")
 
         Task.objects.create(user=boss, title="Check the exam timetable", due=days(3))
+        Website.objects.create(on=True)
         WebPage.objects.create(title="About us", slug="about", order=1, text="Write here who you are: when the school started, its values and its results.")
         WebPage.objects.create(title="Contact", slug="contact", order=2, text="Write here your address, phone number and office hours.")
         WebPost.objects.create(kind="news", title="Semester 1 exams are coming", text="The exam timetable is on the notice board and in the student accounts.", date=today)

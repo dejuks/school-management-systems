@@ -4,6 +4,7 @@ import { useParams } from "next/navigation";
 import { useState } from "react";
 import { Documents } from "@/components/documents";
 import { ResultsView } from "@/components/results-view";
+import { Journey } from "@/components/journey";
 import { ExamPath } from "@/components/school-bits";
 import { useSession } from "@/components/session";
 import { Field, fromForm, Head, Inputs, Loading, Logins, Select, Tag, toForm, useAction, useUrlState, type FieldSpec } from "@/components/ui";
@@ -54,7 +55,7 @@ export default function StudentPage() {
   if (!s) return <Loading error={student.error} />;
   const registry = has("registrar", "principal"), office = has("admin", "principal", "director", "registrar", "auditor");
   const tab = get("tab");
-  const tabs = [["record", "Record"], ["results", "Results"], ["exams", "Grade 6, 8, 12 exams"], ...(office ? [["history", "History"]] : []), ...(registry && s.status === "active" ? [["leave", "Transfer or withdraw"]] : [])];
+  const tabs = [["record", "Record"], ["results", "Results"], ["way", "All grades"], ["exams", "Grade 6, 8, 12 exams"], ...(office ? [["history", "History"]] : []), ...(registry && s.status === "active" ? [["leave", "Transfer or withdraw"]] : [])];
   const current = s.enrollments.filter((e: Data) => e.status === "active");
   const act = (work: () => Promise<string | void>) => run(async () => { const text = await work(); await student.reload(); return text; });
   return (
@@ -67,6 +68,7 @@ export default function StudentPage() {
       {note}
       <Logins logins={logins} />
       {tab === "results" && <ResultsView student={s.id} />}
+      {tab === "way" && <Journey student={s.id} />}
       {tab === "exams" && <ExamPath student={s.id} />}
       {tab === "history" && s.events && (
         <div className="scroll"><table><thead><tr><th>Date</th><th>What happened</th><th>By</th></tr></thead>

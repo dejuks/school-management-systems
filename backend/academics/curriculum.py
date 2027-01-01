@@ -6,7 +6,7 @@ import datetime
 
 from django.utils import timezone
 
-from .models import LEVELS, AcademicYear, Campus, Curriculum, GradeBand, GradeLevel, GradingScale, Stream, Subject, Term, stage_of
+from .models import LEVELS, AcademicYear, Campus, Curriculum, GradeBand, GradeLevel, GradingScale, Section, Stream, Subject, Term, stage_of
 
 SUBJECTS = {
     "AFO": "Afaan Oromoo", "AMH": "Amharic", "ENG": "English", "MAT": "Mathematics", "PHY": "Physics", "CHE": "Chemistry", "BIO": "Biology",
@@ -50,8 +50,10 @@ def sync_levels(school):
         if order not in wanted and not (grade.sections.exists() or grade.curriculum.exists() or _used(grade)):
             removed.append(grade.name)
             grade.delete()
+    # Students graduate from the last grade. A higher grade that still has classes this year stays the last one.
+    higher = GradeLevel.objects.filter(order__gt=school.to_level, sections__in=Section.objects.exclude(year__status="closed")).order_by("-order").first()
     GradeLevel.objects.update(is_final=False)
-    GradeLevel.objects.filter(order=school.to_level).update(is_final=True)
+    GradeLevel.objects.filter(order=higher.order if higher else school.to_level).update(is_final=True)
     if school.to_level >= 11:
         for name in STREAMS:
             Stream.objects.get_or_create(name=name)

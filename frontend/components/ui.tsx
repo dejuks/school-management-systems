@@ -182,8 +182,8 @@ export function tableToCsv(table: HTMLTableElement | null, name: string) {
 const PAGE = 50;
 
 /** A list with its form. Short forms sit beside the list; long ones open as their own page (?edit=…). */
-export function Records({ path, params = "", title, singular, fields, columns, editable = true, help, extra, prepare, slot = "edit", onSaved, change = true, remove = true, version = 0, split }: {
-  change?: boolean; remove?: boolean; version?: number; slot?: string; onSaved?: () => Promise<void>; path: string; params?: string; title: string; singular: string; fields: FieldSpec[]; columns: Column[];
+export function Records({ path, params = "", title, singular, fields, columns, editable = true, help, extra, prepare, slot = "edit", onSaved, assist, change = true, remove = true, version = 0, split }: {
+  assist?: (values: Data, set: (values: Data) => void) => ReactNode; change?: boolean; remove?: boolean; version?: number; slot?: string; onSaved?: () => Promise<void>; path: string; params?: string; title: string; singular: string; fields: FieldSpec[]; columns: Column[];
   editable?: boolean; help?: ReactNode; extra?: ReactNode; prepare?: (values: Data) => Data; split?: boolean;
 }) {
   const { get, set } = useUrlState();
@@ -226,6 +226,7 @@ export function Records({ path, params = "", title, singular, fields, columns, e
     }}>
       <h2>{row ? `Change ${singular}` : `Add ${singular}`}</h2>
       {!beside && note}
+      {assist?.(values, setValues)}
       <div className="form"><Inputs fields={fields} values={values} onChange={setValues} row={row} /></div>
       <div className="actions" style={{ marginTop: "1.1rem" }}>
         <button className="main-button" disabled={busy}>Save</button>

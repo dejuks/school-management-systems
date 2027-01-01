@@ -49,7 +49,9 @@ class SchoolView(APIView):
     def data(self, school):
         from network.views import logo_url
 
-        return {**self.Serializer(school).data, "logo": logo_url(school), "levels_label": school.levels_label, "ownership_label": school.get_ownership_display(),
+        from connect.website import is_open
+
+        return {**self.Serializer(school).data, "website": is_open(), "logo": logo_url(school), "levels_label": school.levels_label, "ownership_label": school.get_ownership_display(),
                 "area_name": school.area.full_name if school.area_id else "", "urban": school.area.urban if school.area_id else None}
 
     def get(self, request):
@@ -273,6 +275,10 @@ class AcademicYearViewSet(BaseViewSet):
                 item.save()
                 if must_pass is not None:
                     item.must_pass.set(must_pass)
+        if request.data.get("copy_fees", True):
+            from finance.services import copy_plans
+
+            copy_plans(old, new)
         audit(request, "year_copy", new, summary=f"{old.name} copied to {new.name}")
         return Response(self.get_serializer(AcademicYear.objects.get(pk=new.pk)).data, status=201)
 

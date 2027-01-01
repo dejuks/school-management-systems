@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { AiComments } from "@/components/ai";
 import { letterOf, score } from "@/components/school-bits";
 import { useSession } from "@/components/session";
 import { Head, Loading, Tag, useAction, useClassPicker } from "@/components/ui";
@@ -41,10 +42,11 @@ export default function Results() {
                   {d.sheets.map((s: Data) => { const c = r.subjects[s.id]; return <td key={s.id} className={`num ${c?.passed === false ? "fail" : ""}`}>{!c ? "" : score(d.marking, c.total, c.letter, c.status)}</td>; })}
                   {d.marking !== "letter" && <td className="num">{num(r.total) || "–"}</td>}<td className="num"><b>{(d.marking === "letter" ? letterOf(d.letters, r.average) : num(r.average)) || "–"}</b></td>{school.show_rank && d.marking !== "letter" && <td className="num">{r.rank ?? "–"}</td>}{d.marking !== "letter" && <td className="num">{r.failed ?? ""}</td>}<td className="num">{r.attendance ? `${r.attendance}%` : "–"}</td>
                   <td>{d.can_comment ? <select aria-label={`Conduct of ${r.name}`} value={n.conduct} onChange={(e) => setNotes({ ...notes, [r.enrollment]: { ...n, conduct: e.target.value } })}><option value="">–</option>{["A", "B", "C", "D"].map((x) => <option key={x}>{x}</option>)}</select> : r.conduct}</td>
-                  <td>{d.can_comment ? <input aria-label={`Comment for ${r.name}`} maxLength={300} value={n.comment} onChange={(e) => setNotes({ ...notes, [r.enrollment]: { ...n, comment: e.target.value } })} /> : r.comment}</td></tr>
+                  <td>{d.can_comment ? <textarea className="comment" rows={2} aria-label={`Comment for ${r.name}`} maxLength={300} value={n.comment} onChange={(e) => setNotes({ ...notes, [r.enrollment]: { ...n, comment: e.target.value } })} /> : r.comment}</td></tr>
               );
             })}</tbody>
           </table></div>
+          {d.can_comment && <AiComments section={section.id} term={term.id} empty={d.rows.filter((r: Data) => !notes[r.enrollment]?.comment.trim()).map((r: Data) => r.enrollment)} onMade={(rows) => setNotes((old) => ({ ...old, ...Object.fromEntries(rows.filter((r) => !old[r.enrollment]?.comment.trim()).map((r) => [r.enrollment, { conduct: old[r.enrollment]?.conduct ?? "", comment: r.comment }])) }))} />}
           {d.can_comment && <div className="savebar"><button className="main-button" disabled={busy} onClick={() => run(async () => { await api("results/section/comments", "PUT", { section: section.id, term: term.id, rows: Object.entries(notes).map(([k, v]) => ({ enrollment: Number(k), ...v })) }); return "Conduct and comments saved."; })}>Save conduct and comments</button><span className="quiet">Add them before the results are published.</span></div>}
           <div className="actions" style={{ marginTop: "1rem" }}>{d.sheets.map((s: Data) => <Tag key={s.id} state={s.state}>{s.code}: {s.state_label}</Tag>)}</div>
         </>
