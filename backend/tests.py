@@ -995,7 +995,7 @@ class ManySchoolsTests(TestCase):
         paper = desk.get(f"/api/students/{made['student']}/registration-form")
         self.assertTrue(paper.content.startswith(b"%PDF"))
         self.ok(self.as_("boku.admin").get(f"/api/students/{made['student']}/registration-form"), 404)
-        self.assertIsNone(next(iter(self.ok(self.as_("stars.teacher").get("/api/students"))["results"]))["registered"])
+        self.assertIsNone(next(iter(self.ok(self.as_("stars.teacher").get(f"/api/students?section={section.pk}"))["results"]))["registered"])
 
 
 class FakePhone:
@@ -1091,6 +1091,49 @@ class SchoolDayTests(OfficeTests):
         # After the last day it stops.
         self.ok(admin.patch(f"/api/registration-periods/{period['id']}", {"opens": str(today - datetime.timedelta(5)), "closes": str(today - datetime.timedelta(1))}, format="json"))
         self.ok(teacher.post("/api/students", {**body, "first_name": "Late"}, format="json"), 403)
+
+    def test_teacher_lists_only_assigned_classes_after_choosing(self):
+        from students.models import RegistrationDuty, RegistrationPeriod
+
+        t, today = self.as_("alemitu"), timezone.localdate()
+        me = User.objects.get(username="alemitu")
+        # A grade that is somebody else's.
+        TeachingAssignment.objects.filter(section__grade_level__order=10).update(teacher=User.objects.get(username="bikila"))
+        Section.objects.filter(grade_level__order=10).update(homeroom_teacher=User.objects.get(username="bikila"))
+        own = set(Section.objects.filter(assignments__teacher=me).values_list("pk", flat=True)) | set(Section.objects.filter(homeroom_teacher=me).values_list("pk", flat=True))
+        other = Section.objects.exclude(pk__in=own).filter(enrollments__isnull=False).first()
+        mine = Section.objects.get(pk=min(own))
+        rows = lambda q: self.ok(t.get(f"/api/students?{q}"))["results"]
+        # Nothing before a choice, and no way around it.
+        for q in ("", "q=a", "status=active", "unplaced=1", "registering=1"):
+            self.assertEqual(rows(q), [], q)
+        self.assertEqual({r["id"] for r in rows(f"section={mine.pk}")}, set(mine.enrollments.filter(status="active").values_list("student", flat=True)))
+        self.assertEqual(rows(f"section={other.pk}"), [])
+        self.assertEqual(rows(f"registering=1&grade_level={other.grade_level_id}"), [])
+        seen = {r["id"] for r in rows(f"grade_level={mine.grade_level_id}&page_size=500")}
+        self.assertTrue(seen <= set(Enrollment.objects.filter(section__in=own).values_list("student", flat=True)))
+        options = self.ok(t.get("/api/students/my-filters"))
+        self.assertEqual(({s["id"] for s in options["classes"]["sections"]}, options["registering"]), (own, None))
+        self.assertEqual({s["id"] for s in self.ok(t.get("/api/sections"))}, own)
+        stranger = other.enrollments.first().student_id
+        self.ok(t.get(f"/api/students/{stranger}"), 404)
+        # With a duty: also the names of that grade, but not the records.
+        period = RegistrationPeriod.objects.create(year=self.year, opens=today, closes=today)
+        duty = RegistrationDuty.objects.create(period=period, teacher=me)
+        duty.grades.set([other.grade_level])
+        self.assertEqual(rows(f"section={other.pk}"), [])
+        found = rows(f"registering=1&section={other.pk}")
+        self.assertIn(stranger, {r["id"] for r in found})
+        self.assertFalse(next(r for r in found if r["id"] == stranger)["can_open"])
+        self.ok(t.get(f"/api/students/{stranger}"), 404)
+        self.assertEqual([g["id"] for g in self.ok(t.get("/api/students/my-filters"))["registering"]["grades"]], [other.grade_level_id])
+        period.closes = period.opens = today - datetime.timedelta(1)
+        period.save()
+        self.assertEqual(rows(f"registering=1&section={other.pk}"), [])
+        # The office still sees everybody, and a closed year ends a teacher's view.
+        self.assertGreater(self.ok(self.as_("registrar").get("/api/students"))["count"], 50)
+        AcademicYear.objects.update(status="closed")
+        self.assertEqual(rows(f"section={mine.pk}"), [])
 
     def test_registration_and_monthly_fees_and_reminders(self):
         from connect.jobs import daily

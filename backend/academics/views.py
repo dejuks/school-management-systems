@@ -334,9 +334,17 @@ class SectionViewSet(YearScoped):
         qs = super().get_queryset().annotate(
             students=Count("enrollments", filter=Q(enrollments__status__in=["active", "completed"]))
         )
+        from students.access import only_teaches
+        from students.registration import open_duties
+
+        user = self.request.user
+        mine = Q(homeroom_teacher=user) | Q(pk__in=user.assignments.values("section"))
         if self.request.query_params.get("mine"):
-            user = self.request.user
-            qs = qs.filter(Q(homeroom_teacher=user) | Q(pk__in=user.assignments.values("section")))
+            return qs.filter(mine)
+        if only_teaches(user):  # also the grades the teacher registers now
+            for duty in open_duties(user):
+                mine |= Q(year=duty.period.year_id, grade_level__in=duty.grades.all())
+            qs = qs.filter(mine)
         return qs
 
     def check_write(self, obj=None, data=None):

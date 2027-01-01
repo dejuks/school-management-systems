@@ -12,7 +12,7 @@ export default function Timetable() {
   const { get, set } = useUrlState();
   const staff = has("admin", "principal", "director", "registrar", "auditor", "teacher"), canEdit = has("admin", "principal", "director");
   const year = years.find((y) => y.status === "active") ?? years[0];
-  const sections = useApi(staff && year ? `sections?year=${year.id}` : null);
+  const sections = useApi(staff && year ? `sections?year=${year.id}${has("admin", "principal", "director", "registrar", "auditor") ? "" : "&mine=1"}` : null);
   const children = useApi(staff ? null : "portal/children");
   const choices = staff ? (sections.data ?? []).map((s: Data) => ({ id: s.id, name: s.label })) : (children.data ?? []).filter((c: Data) => c.current?.section_id).map((c: Data) => ({ id: c.current.section_id, name: `${c.full_name}, ${c.current.section}` }));
   const own = has("teacher") && get("section") === "" && !canEdit;

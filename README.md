@@ -60,6 +60,8 @@ When a teacher leaves, give the classes to others first, then change the **Statu
 
 The system administrator does not register students. In `Students, Registration period` the administrator, principal or director sets the first and last day, then chooses teachers and the grades of each one. One teacher can have several grades. Inside the period such a teacher registers students for those grades only, adds their papers and prints the registration form. The registrar and the principal can register on any day.
 
+In `Student list` a teacher first chooses a grade or a section. The choices hold only the classes the teacher is assigned to this year, and during the registration period, under `Grades I register`, the grades of the duty. There the teacher sees names only; the full record opens for students in the own classes.
+
 Registration gives the student number, the class, sign-in accounts for the student and guardians, and the registration fee.
 
 ## Levels and marking

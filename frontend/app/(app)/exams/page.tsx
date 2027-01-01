@@ -11,7 +11,7 @@ export default function Exams() {
   const year = years.find((y) => y.status === "active") ?? years[0];
   const assignments = useApi(canEdit && year ? `assignments?year=${year.id}` : null);
   const teachers = useApi(canEdit ? "teachers" : null);
-  const sections = useApi(year ? `sections?year=${year.id}` : null);
+  const sections = useApi(year ? `sections?year=${year.id}${has("admin", "principal", "director", "registrar", "auditor") ? "" : "&mine=1"}` : null);
   return (
     <>
       <Head title={t("Exam timetable")} note="The system refuses an exam when the section, room or invigilator is already busy." />

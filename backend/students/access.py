@@ -6,12 +6,22 @@ from accounts.api import OFFICE
 from .models import Enrollment, Student
 
 
+def only_teaches(user):
+    """A teacher without an office role: sees the assigned classes and nothing else."""
+    return user.has_role("teacher") and not user.has_role(*OFFICE)
+
+
+def taught(user):
+    """Enrollments in the classes this teacher has now. A closed year no longer counts."""
+    return Enrollment.objects.filter(Q(section__assignments__teacher=user) | Q(section__homeroom_teacher=user), status__in=["active", "completed"]).exclude(year__status="closed")
+
+
 def visible_students(user):
     if user.has_role(*OFFICE):
         return Student.objects.all()
     rule = Q(pk__in=[])
     if user.has_role("teacher"):
-        rule |= Q(enrollments__section__assignments__teacher=user) | Q(enrollments__section__homeroom_teacher=user)
+        rule |= Q(pk__in=set(taught(user).values_list("student_id", flat=True)))  # a few classes: a list is faster than nested queries
     if user.has_role("parent"):
         rule |= Q(guardian_links__guardian__user=user, guardian_links__portal_access=True)
     if user.has_role("student"):

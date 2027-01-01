@@ -2,15 +2,50 @@
 
 import Link from "next/link";
 import { useSession } from "@/components/session";
-import { Field, Head, Loading, Pager, Select, Tag, useAction, useUrlState } from "@/components/ui";
+import { Field, Head, Loading, Pager, Select, Tabs, Tag, useAction, useUrlState } from "@/components/ui";
 import { api, query, useApi, type Data } from "@/lib/api";
 
 export default function Students() {
+  const { has } = useSession();
+  return has("teacher") && !has("admin", "principal", "director", "registrar", "auditor") ? <TeacherStudents /> : <AllStudents />;
+}
+
+/** A teacher sees only assigned classes, and during registration the grades of the duty. Nothing is listed before a class or a grade is chosen. */
+function TeacherStudents() {
+  const { t } = useSession();
+  const { get, set } = useUrlState({ page: "1" });
+  const options = useApi("students/my-filters"), o = options.data;
+  const registering = get("show") === "registering" && !!o?.registering;
+  const from = registering ? o.registering : o?.classes;
+  const grade = get("grade"), section = get("section"), chosen = !!(grade || section);
+  const list = useApi(o && chosen ? `students${query({ q: get("q"), grade_level: grade, section, registering: registering ? "1" : "", page: get("page") })}` : null);
+  if (!o) return <Loading error={options.error} />;
+  const sections = from.sections.filter((s: Data) => !grade || String(s.grade) === grade);
+  return (
+    <>
+      <Head title={t("Students")} note={chosen && list.data ? `${list.data.count} ${list.data.count === 1 ? "student" : "students"}` : registering ? "Students of the grades you register." : "Students of the classes you teach."}>{o.registering && <Link className="button main-button" href="/students/new">Register student</Link>}</Head>
+      {o.registering && <Tabs value={registering ? "registering" : "classes"} onPick={(k) => set({ show: k === "classes" ? null : k, grade: null, section: null, q: null, page: null })} items={[["classes", "My classes"], ["registering", "Grades I register"]]} />}
+      {!from.grades.length ? <div className="note warn">{registering ? "You have no grade to register." : "You have no class yet. The academic director gives teachers their classes."}</div> : <>
+        <form className="filters" key={`${registering}`} onSubmit={(e) => { e.preventDefault(); set({ q: String(new FormData(e.currentTarget).get("q")), page: null }); }}>
+          <Field label="Grade"><Select value={grade} empty="Choose" onChange={(v) => set({ grade: v, section: null, page: null })} options={from.grades} /></Field>
+          <Field label="Section"><Select value={section} empty={grade ? (registering ? "All sections" : "All my sections") : "Choose"} onChange={(v) => set({ section: v, page: null })} options={sections} /></Field>
+          <Field label="Name, number or phone"><input name="q" defaultValue={get("q")} /></Field>
+          <button disabled={!chosen}>{t("Search")}</button>
+        </form>
+        {!chosen ? <div className="panel">Choose a grade or a section to see its students.</div> : !list.data ? <Loading error={list.error} /> : !list.data.results.length ? <div className="panel">No students match.</div> : (
+          <div className="scroll"><table><thead><tr><th>Name</th><th>Student number</th><th>Sex</th><th>Section</th><th>Status</th></tr></thead>
+            <tbody>{list.data.results.map((s: Data) => <tr key={s.id}><td>{s.can_open ? <Link href={`/students/${s.id}`}>{s.full_name}</Link> : s.full_name}</td><td>{s.student_no}</td><td>{s.sex}</td><td>{s.current?.section ?? (s.current ? `${s.current.grade}, no section` : "")}</td><td><Tag state={s.status}>{s.status_label}</Tag></td></tr>)}</tbody></table></div>)}
+        {list.data && chosen && <Pager page={Number(get("page"))} count={list.data.count} onPage={(page) => set({ page })} />}</>}
+    </>
+  );
+}
+
+function AllStudents() {
   const { t, has, years, date } = useSession();
   const { get, set } = useUrlState({ page: "1" });
   const year = years.find((y) => y.status === "active") ?? years[0];
   const office = has("admin", "principal", "director", "registrar", "auditor");
-  const sections = useApi(year ? `sections?year=${year.id}${office ? "" : "&mine=1"}` : null);
+  const sections = useApi(year ? `sections?year=${year.id}` : null);
   const filters = { q: get("q"), section: get("section"), status: get("status"), unplaced: get("unplaced") };
   const list = useApi(`students${query({ ...filters, page: get("page") })}`);
   const { busy, run, note } = useAction();
@@ -19,7 +54,7 @@ export default function Students() {
       <Head title={t("Students")} note={list.data && `${list.data.count} students`}>
         {office && <a className="button" href={`/api/students/export${query(filters)}`}>Download list (CSV)</a>}
         {has("registrar", "principal") && <Link className="button" href="/students/import">Import from Excel</Link>}
-        {has("registrar", "principal", "teacher") && <Link className="button main-button" href="/students/new">Register student</Link>}
+        {has("registrar", "principal") && <Link className="button main-button" href="/students/new">Register student</Link>}
       </Head>
       {note}
       <form className="filters" onSubmit={(e) => { e.preventDefault(); set({ q: String(new FormData(e.currentTarget).get("q")), page: null }); }}>

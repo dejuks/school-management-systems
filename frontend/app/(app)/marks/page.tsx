@@ -12,7 +12,7 @@ export default function Marks() {
   const { get, set } = useUrlState();
   const year = years.find((y) => String(y.id) === get("year")) ?? years.find((y) => y.status === "active") ?? years[0];
   const sheets = useApi(year ? `sheets${query({ year: year.id, term: get("term"), section: get("section"), state: get("state") })}` : null);
-  const sections = useApi(year ? `sections?year=${year.id}` : null);
+  const sections = useApi(year ? `sections?year=${year.id}${has("admin", "principal", "director", "registrar", "auditor") ? "" : "&mine=1"}` : null);
   const { busy, run, note } = useAction();
   const open = (year?.terms ?? []).filter((x: Data) => x.status === "open");
   return (

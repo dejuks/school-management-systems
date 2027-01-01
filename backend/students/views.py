@@ -21,9 +21,9 @@ from accounts.api import OFFICE, REGISTRY, STAFF, BaseViewSet, Pages, audit, csv
 from accounts.crud import crud
 from accounts.models import Role
 
-from .access import visible_enrollments, visible_students
+from .access import only_teaches, taught, visible_enrollments, visible_students
 from .models import RELATIONSHIPS, Application, Document, Enrollment, Guardian, House, Student, StudentCategory, StudentEvent, StudentGuardian, normalize_phone
-from .registration import may_register, registered_by
+from .registration import may_register, open_duties, registered_by
 from .services import (
     check_section, create_family_logins, enroll, find_section, link_guardian, log_event, next_application_no,
     next_student_no, possible_duplicates,
@@ -275,10 +275,20 @@ class StudentListSerializer(serializers.ModelSerializer):
     status_label = ro("get_status_display")
     current = serializers.SerializerMethodField()
     registered = serializers.SerializerMethodField()
+    can_open = serializers.SerializerMethodField()
 
     class Meta:
         model = Student
-        fields = ["id", "student_no", "full_name", "sex", "birth_date", "status", "status_label", "current", "registered"]
+        fields = ["id", "student_no", "full_name", "sex", "birth_date", "status", "status_label", "current", "registered", "can_open"]
+
+    def get_can_open(self, obj):
+        """A teacher who registers a grade sees its names, but opens the record only of students in their own classes."""
+        request = self.context.get("request")
+        if not request or not only_teaches(request.user):
+            return True
+        if "_own" not in self.context:
+            self.context["_own"] = set(taught(request.user).values_list("student_id", flat=True))
+        return obj.pk in self.context["_own"]
 
     def get_registered(self, obj):
         """Who registered the student, and when. Only the office sees it."""
@@ -346,7 +356,10 @@ class StudentViewSet(BaseViewSet):
     def get_queryset(self):
         params = self.request.query_params
         first = StudentEvent.objects.filter(student=OuterRef("pk"), kind="enrolled").order_by("id")
-        qs = super().get_queryset().filter(pk__in=visible_students(self.request.user)).annotate(
+        user = self.request.user
+        teacher = self.action == "list" and only_teaches(user)
+        shown = self.chosen_by_teacher(user, params) if teacher else visible_students(user).values("pk")
+        qs = super().get_queryset().filter(pk__in=shown).annotate(
             by_first=Subquery(first.values("by__first_name")[:1]), by_last=Subquery(first.values("by__last_name")[:1]))
         if self.action not in ("list", "export"):
             return qs
@@ -359,13 +372,36 @@ class StudentViewSet(BaseViewSet):
         if params.get("status"):
             qs = qs.filter(status=params["status"])
         active = {"enrollments__year__status": "active"}
-        if params.get("section"):
+        if params.get("section") and not teacher:
             qs = qs.filter(enrollments__section_id=params["section"])
-        if params.get("grade_level"):
+        if params.get("grade_level") and not teacher:
             qs = qs.filter(enrollments__grade_level_id=params["grade_level"], **active)
         if params.get("unplaced"):
             qs = qs.filter(enrollments__section=None, enrollments__status="active", **active)
         return qs.distinct()
+
+    @staticmethod
+    def chosen_by_teacher(user, params):
+        """Ids of the students in the class or grade a teacher chose: an assigned class, or with ?registering=1 a grade of the duty.
+
+        Without a choice the list is empty.
+        """
+        for key in ("section", "grade_level"):
+            if params.get(key) and not params[key].isdigit():
+                fail("Choose from the list.")
+        if not (params.get("section") or params.get("grade_level")):
+            return []
+        own = taught(user)
+        if params.get("registering"):
+            rule = Q(pk__in=[])
+            for duty in open_duties(user):
+                rule |= Q(year=duty.period.year_id, grade_level__in=duty.grades.all())
+            own = Enrollment.objects.filter(rule)
+        if params.get("section"):
+            own = own.filter(section_id=params["section"])
+        if params.get("grade_level"):
+            own = own.filter(grade_level_id=params["grade_level"])
+        return set(own.values_list("student_id", flat=True))
 
     EXTRA = ("national_id", "category", "house")
 
@@ -417,6 +453,23 @@ class StudentViewSet(BaseViewSet):
         response = HttpResponse(registration_form(student), content_type="application/pdf")
         response["Content-Disposition"] = f'inline; filename="registration-{student.student_no}.pdf"'
         return response
+
+    @action(detail=False, methods=["get"], url_path="my-filters")
+    def filters_for_me(self, request):
+        """What a teacher can choose from: the assigned classes, and in the registration period the grades of the duty."""
+        user = request.user
+        rows = Section.objects.filter(Q(homeroom_teacher=user) | Q(assignments__teacher=user)).exclude(year__status="closed").select_related("grade_level", "stream", "year").distinct()
+        item = lambda s: {"id": s.pk, "name": s.label if s.year.status == "active" else f"{s.label}, {s.year}", "grade": s.grade_level_id}
+        grades = lambda found: [{"id": g.pk, "name": g.name} for g in sorted({g for g in found}, key=lambda g: g.order)]
+        duties = list(open_duties(user))
+        rule = Q(pk__in=[])
+        for d in duties:
+            rule |= Q(year=d.period.year_id, grade_level__in=d.grades.all())
+        registering = Section.objects.filter(rule).select_related("grade_level", "stream", "year")
+        return Response({
+            "classes": {"grades": grades(s.grade_level for s in rows), "sections": [item(s) for s in rows]},
+            "registering": {"grades": grades(g for d in duties for g in d.grades.all()), "sections": [item(s) for s in registering]} if duties else None,
+        })
 
     @action(detail=False, methods=["get"])
     def export(self, request):
