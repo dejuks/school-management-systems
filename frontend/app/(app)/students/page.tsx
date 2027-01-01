@@ -6,7 +6,7 @@ import { Field, Head, Loading, Pager, Select, Tag, useAction, useUrlState } from
 import { api, query, useApi, type Data } from "@/lib/api";
 
 export default function Students() {
-  const { t, has, years } = useSession();
+  const { t, has, years, date } = useSession();
   const { get, set } = useUrlState({ page: "1" });
   const year = years.find((y) => y.status === "active") ?? years[0];
   const office = has("admin", "principal", "director", "registrar", "auditor");
@@ -19,7 +19,7 @@ export default function Students() {
       <Head title={t("Students")} note={list.data && `${list.data.count} students`}>
         {office && <a className="button" href={`/api/students/export${query(filters)}`}>Download list (CSV)</a>}
         {has("registrar", "principal") && <Link className="button" href="/students/import">Import from Excel</Link>}
-        {has("registrar", "principal") && <Link className="button main-button" href="/admissions/new">Register applicant</Link>}
+        {has("registrar", "principal", "teacher") && <Link className="button main-button" href="/students/new">Register student</Link>}
       </Head>
       {note}
       <form className="filters" onSubmit={(e) => { e.preventDefault(); set({ q: String(new FormData(e.currentTarget).get("q")), page: null }); }}>
@@ -35,10 +35,10 @@ export default function Students() {
       )}
       {!list.data ? <Loading error={list.error} /> : !list.data.results.length ? <div className="sheet">No students match.</div> : (
         <div className="scroll"><table>
-          <thead><tr><th>Name</th><th>Student number</th><th>Sex</th><th>Section</th><th>Year</th><th>Status</th></tr></thead>
+          <thead><tr><th>Name</th><th>Student number</th><th>Sex</th><th>Section</th><th>Year</th>{office && <th>Registered by</th>}<th>Status</th></tr></thead>
           <tbody>{list.data.results.map((s: Data) => (
             <tr key={s.id}><td><Link href={`/students/${s.id}`}>{s.full_name}</Link></td><td>{s.student_no}</td><td>{s.sex}</td>
-              <td>{s.current?.section ?? (s.current ? `${s.current.grade}, no section` : "")}</td><td>{s.current?.year}</td><td><Tag state={s.status}>{s.status_label}</Tag></td></tr>
+              <td>{s.current?.section ?? (s.current ? `${s.current.grade}, no section` : "")}</td><td>{s.current?.year}</td>{office && <td>{s.registered?.by ?? "–"}<div className="quiet">{date(s.registered?.at)}</div></td>}<td><Tag state={s.status}>{s.status_label}</Tag></td></tr>
           ))}</tbody>
         </table></div>
       )}

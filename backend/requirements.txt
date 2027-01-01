@@ -4,3 +4,4 @@ psycopg[binary]>=3.2
 reportlab>=5.1,<6
 tzdata
 waitress>=3.0
+pypdf>=6,<7

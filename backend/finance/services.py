@@ -1,14 +1,15 @@
 """Billing and payment rules. Balances change only through these functions."""
+import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from accounts.api import fail
 from accounts.models import Sequence
 from students.models import Enrollment, Student
 
-from .models import Allocation, Discount, Invoice, InvoiceLine, Payment
+from .models import Allocation, Discount, FeePlan, Invoice, InvoiceLine, Payment
 
 ZERO = Decimal("0.00")
 
@@ -65,10 +66,34 @@ def use_credit(student):
 
 def eligible(plan):
     students = Enrollment.objects.filter(year=plan.year, status="active").exclude(invoices__plan=plan)
-    return students.filter(grade_level=plan.grade_level) if plan.grade_level_id else students
+    if plan.grade_level_id:
+        students = students.filter(grade_level=plan.grade_level)
+    if plan.kind == "monthly" and plan.last_day:
+        # Nobody pays for a month that ended before they came to the school.
+        end = timezone.make_aware(datetime.datetime.combine(plan.last_day + datetime.timedelta(1), datetime.time()))
+        students = students.filter(enrolled_on__lte=plan.last_day, student__created_at__lt=end)
+    return students
 
 
-def bill(plan, enrollments):
+def bill_registration(enrollment):
+    """Called after every registration: the registration fee, and the fee of the present month."""
+    today = timezone.localdate()
+    plans = FeePlan.objects.filter(year=enrollment.year, optional=False, lines__isnull=False).filter(
+        Q(kind="registration") | Q(kind="monthly", bill_on__lte=today, last_day__gte=today)
+    ).filter(Q(grade_level=None) | Q(grade_level=enrollment.grade_level)).distinct().order_by("due_date", "id")
+    if enrollment.year.status == "closed":
+        return []
+    return [i for plan in plans for i in bill(plan, Enrollment.objects.filter(pk=enrollment.pk), not_before=today)]
+
+
+def tell_new(teller, invoice):
+    student = invoice.enrollment.student
+    if invoice.balance > 0:
+        teller.family("fee_new", student, f"New invoice: {invoice.plan.name}", f"{invoice.number}, {invoice.balance} Birr to pay before {invoice.due_date}.",
+                      f"/family/{student.pk}?tab=fees", fee=invoice.plan.name, amount=invoice.balance, date=f"{invoice.due_date:%d/%m/%Y}", number=invoice.number)
+
+
+def bill(plan, enrollments, not_before=None):
     """Issue one invoice per student. A student never gets the same plan twice."""
     if plan.year.status == "closed":
         fail(f"{plan.year} is closed.")
@@ -80,7 +105,7 @@ def bill(plan, enrollments):
         Student.objects.select_for_update().get(pk=enrollment.student_id)
         invoice = Invoice.objects.create(
             number=f"INV-{plan.year.start_date.year}-{Sequence.next(f'invoice-{plan.year_id}'):05d}", plan=plan,
-            enrollment=enrollment, issued_on=timezone.localdate(), due_date=plan.due_date,
+            enrollment=enrollment, issued_on=timezone.localdate(), due_date=max(plan.due_date, not_before or plan.due_date),
         )
         discounts = list(Discount.objects.filter(student=enrollment.student, year=plan.year, status="approved"))
         for line in lines:

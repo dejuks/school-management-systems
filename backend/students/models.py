@@ -227,3 +227,32 @@ class Document(SchoolOwned):
 
     def __str__(self):
         return self.name
+
+
+class RegistrationPeriod(SchoolOwned):
+    """The days on which chosen teachers register students for a school year."""
+
+    year = models.ForeignKey(AcademicYear, on_delete=models.PROTECT, related_name="registration_periods")
+    name = models.CharField(max_length=80, default="Registration")
+    opens = models.DateField()
+    closes = models.DateField()
+
+    class Meta:
+        ordering = ["-opens", "-id"]
+
+    def __str__(self):
+        return f"{self.name}, {self.year}"
+
+
+class RegistrationDuty(SchoolOwned):
+    """One teacher registers one or more grades in a period."""
+
+    period = models.ForeignKey(RegistrationPeriod, on_delete=models.CASCADE, related_name="duties")
+    teacher = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="registration_duties")
+    grades = models.ManyToManyField(GradeLevel, related_name="+")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["period", "teacher"], name="uniq_registration_duty")]
+
+    def __str__(self):
+        return f"{self.teacher}, {self.period}"

@@ -56,6 +56,12 @@ These are two different things.
 
 When a teacher leaves, give the classes to others first, then change the **Status**. The login stops; the record and old marks stay.
 
+## Registering students
+
+The system administrator does not register students. In `Students, Registration period` the administrator, principal or director sets the first and last day, then chooses teachers and the grades of each one. One teacher can have several grades. Inside the period such a teacher registers students for those grades only, adds their papers and prints the registration form. The registrar and the principal can register on any day.
+
+Registration gives the student number, the class, sign-in accounts for the student and guardians, and the registration fee.
+
 ## Levels and marking
 
 - LKG and UKG: letters A, B, C, D. The teacher picks a letter.
@@ -82,6 +88,11 @@ The pass mark starts at 50%. Check it with the examination office each year.
 
 Telebirr, CBE Birr and bank payments are recorded by hand with their reference number. Online payment is not connected.
 
+### Registration fee and monthly fees
+
+- A fee plan of the kind "Registration fee" is billed by itself when a student is registered.
+- `Fees, Fee plans, Add monthly fee` makes one fee for each chosen month (Ethiopian or Gregorian) and grade. The messenger program bills each month when it starts. A student who joins later does not pay for months that already ended. Government schools have no monthly fee.
+
 ## Staff and payroll
 
 1. **Staff directory**: position, department, basic salary, allowances and deductions of every month.
@@ -94,12 +105,22 @@ Tax bands, pension shares, and whether pension is taken off before income tax ar
 
 The teacher writes questions in **Question bank**, makes the exam, chooses its questions and publishes. Objective questions are marked by the system. The marks stay in the online exam: they do not enter the mark sheet by themselves.
 
-## Email and SMS
+## Messages to parents
 
-Fill these in `backend/.env`, then restart. Until then, the page Communicate, Email and SMS says what is missing.
+`start.cmd` opens a third window, ESMS messenger (`python manage.py messenger`). It sends waiting SMS and emails, bills monthly fees and makes reminders. Run exactly one copy and keep it open.
 
-- Email: `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USER`, `EMAIL_PASSWORD`, `EMAIL_FROM`
-- SMS: `SMS_URL`, `SMS_TOKEN`. See `.env.example` for the request that is sent. Providers differ, so `connect` may need a small change for yours.
+- `Communicate, What parents are told`: for each event (attendance, fee reminder, late fee, exams, results, meetings, notices, homework and more) choose app, SMS and email, the number of days before, and the text. The fee reminder goes out 7 days before the last day unless the school changes it.
+- `Communicate, Phone for SMS`: an Android phone with the open source app SMS Gateway for Android sends the SMS from its own SIM. Either the phone is on the same network as this computer, or it is reached through the app maker's server, which then sees the numbers and texts.
+- The password of the app is stored in the database as it is, because it is needed for sending. It is never shown again. Protect your backups.
+- On a public server set `PHONE_ON_NETWORK=0` (the default when `DEBUG=0`) and use the phone over the internet.
+- An SMS that could not go out within a day is dropped. SMS cost airtime: see the daily limit.
+- Email: `EMAIL_HOST`, `EMAIL_USER`, `EMAIL_PASSWORD` in `backend/.env`. An SMS company instead of a phone: `SMS_URL`, `SMS_TOKEN`.
+
+## Documents and approval
+
+`Documents, Print documents`: student roster, grade roster, exam results, exam timetable, exam sheets, empty mark sheets, class and teacher timetables, report cards, transcripts, certificates.
+
+Each can be sent for approval. The PDF is kept as it was when sent. Usual steps: director, then principal; government schools also send the grade roster, report cards, transcripts and certificates to their education office. `Approval steps` changes this. An office sees only documents that a school of its area has finished and sent up. Approval is a record beside printing: a document can still be printed without it.
 
 ## ID cards and the attendance scanner
 
@@ -169,13 +190,13 @@ cd backend
 | M05 Guardians | Access per child, results, leave requests and chat with staff done. Consent forms not included |
 | M06 Academic structure | Done |
 | M07 Timetable | Weekly timetable with conflict checks done. Substitution not included |
-| M08 Attendance | Daily and scanned done. Per-period, automatic SMS and offline not included |
+| M08 Attendance | Daily and scanned done. Automatic SMS done. Per-period and offline not included |
 | M09 Examination, results, promotion | Done. Moderation is by returning the sheet to the teacher |
 | M10 Learning | Homework, materials, question bank, online exams, courses, lesson plans and live-class links done |
 | M11 Fees | Done, except instalment schedules |
 | M12 Payments | Recording, receipts, credit, reversal, daily totals done. Online gateways, cashier closing and bank reconciliation not included |
 | M13 Accounting | Income and expenses with categories and monthly summary. No full ledger |
-| M14 Communication | Notices, notifications, chat, email and SMS done. SMS is not tested with a real provider |
+| M14 Communication | Notices, notifications, chat, email and SMS done. SMS is tested with a simulated phone, not a real one |
 | M15 Staff and payroll | Done, except recruitment |
 | M16 Library | Catalogue, loans, renewals, fines done. Reservations not included |
 | M17 Transport | Vehicles, routes, stops, students done. Trip attendance and automatic fares not included |

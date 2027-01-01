@@ -75,7 +75,8 @@ function Receipts() {
   );
 }
 
-const BLANK = { name: "", grade_level: "", optional: false, due_date: "", fine_type: "none", fine_value: 0, lines: [{ head: "", amount: "" }] };
+const KINDS = [{ id: "other", name: "Other fee" }, { id: "registration", name: "Registration fee" }];
+const BLANK = { name: "", kind: "other", grade_level: "", optional: false, due_date: "", fine_type: "none", fine_value: 0, lines: [{ head: "", amount: "" }] };
 
 function Plans() {
   const { years, date, has } = useSession();
@@ -85,6 +86,7 @@ function Plans() {
   const grades = useApi("grade-levels"), heads = useApi("fee-heads");
   const { busy, run, note, setMessage } = useAction();
   const [form, setForm] = useState<Data>(null);
+  const monthly = (plans.data ?? []).filter((p: Data) => p.kind === "monthly");
   const edit = get("edit"), row = plans.data?.find((p: Data) => String(p.id) === edit);
   const canEdit = has("accountant");
   useEffect(() => { setForm(!edit ? null : edit === "new" ? BLANK : row ? { ...row, grade_level: row.grade_level ?? "" } : null); }, [edit, row?.id]);
@@ -97,6 +99,7 @@ function Plans() {
         <h2>{row ? "Change fee plan" : "Add fee plan"}, {year.name}</h2>{note}
         <div className="form">
           <Field label="Name" help="For example Semester 1 fees"><input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></Field>
+          {form.kind !== "monthly" && <Field label="Kind" help={form.kind === "registration" ? "Billed by itself when a student is registered. Students who already study here are billed with the Bill button." : undefined}><Select value={form.kind} onChange={(v) => setForm({ ...form, kind: v })} options={KINDS} /></Field>}
           <Field label="Grade"><Select value={form.grade_level} empty="All grades" onChange={(v) => setForm({ ...form, grade_level: v })} options={grades.data ?? []} /></Field>
           <Field label="Pay before"><input type="date" required value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} /></Field>
           <Field label="Late fine"><Select value={form.fine_type} onChange={(v) => setForm({ ...form, fine_type: v })} options={[{ id: "none", name: "No fine" }, { id: "fixed", name: "Fixed amount" }, { id: "percent", name: "Percent of the unpaid amount" }]} /></Field>
@@ -114,17 +117,20 @@ function Plans() {
   }
   return (
     <>
-      <div className="head"><Field label="Academic year"><Select value={year?.id} onChange={(v) => set({ year: v })} options={years} /></Field>{canEdit && <button className="main-button" onClick={() => set({ edit: "new" })}>Add fee plan</button>}</div>
+      <div className="head"><Field label="Academic year"><Select value={year?.id} onChange={(v) => set({ year: v })} options={years} /></Field>{canEdit && <div className="actions"><Link className="button" href="/fees/monthly">Add monthly fee</Link><button className="main-button" onClick={() => set({ edit: "new" })}>Add fee plan</button></div>}</div>
       {note}
-      {!plans.data.length ? <div className="sheet">No fee plans yet. A plan says what each grade pays and when.</div> : <div className="columns">{plans.data.map((p: Data) => (
+      {!plans.data.length ? <div className="sheet">No fee plans yet. A plan says what each grade pays and when.</div> : <>{monthly.length > 0 && <section className="panel"><h2>Monthly fees</h2><p className="quiet">Each month is billed by itself on its day, and parents get a reminder before the last day to pay.</p><div className="scroll"><table><thead><tr><th>Month</th><th>Grade</th><th className="num">Birr</th><th>Billed on</th><th>Pay before</th><th className="num">Students billed</th><th className="num">Unpaid</th>{canEdit && <th />}</tr></thead>
+        <tbody>{monthly.map((p: Data) => <tr key={p.id}><td><b>{p.name}</b></td><td>{p.grade_name ?? "All grades"}</td><td className="num">{birr(p.lines.reduce((n: number, l: Data) => n + Number(l.amount), 0))}</td><td>{date(p.bill_on)}</td><td>{date(p.due_date)}</td><td className="num">{p.billed}</td><td className="num">{birr(p.unpaid)}</td>
+          {canEdit && <td><div className="row-actions">{p.waiting > 0 && <button className="small-button" disabled={busy} onClick={() => confirm(`Make invoices for ${p.waiting} students now?`) && act(async () => { const r = await api(`fee-plans/${p.id}/bill`, "POST", {}); return `${r.invoices} invoices made.`; })}>Bill {p.waiting} now</button>}{!p.billed && <button className="small-button" onClick={() => set({ edit: String(p.id) })}>Change</button>}{!p.billed && <button className="small-button danger" disabled={busy} onClick={() => confirm(`Delete ${p.name}?`) && act(async () => { await api(`fee-plans/${p.id}`, "DELETE"); return "Deleted."; })}>Delete</button>}{p.billed > 0 && p.fine_type !== "none" && p.due_date < today() && <button className="small-button" disabled={busy} onClick={() => confirm("Add the late fine to every overdue invoice of this month? Each invoice gets it only once.") && act(async () => { const r = await api(`fee-plans/${p.id}/fines`, "POST", {}); return r.invoices ? `Fine added to ${r.invoices} invoices.` : "Every overdue invoice already has the fine."; })}>Late fines</button>}</div></td>}</tr>)}</tbody></table></div></section>}
+        <div className="columns" style={{ marginTop: "1.25rem" }}>{plans.data.filter((p: Data) => p.kind !== "monthly").map((p: Data) => (
         <section className="sheet" key={p.id}><h2>{p.name}</h2>
-          <dl className="facts"><dt>For</dt><dd>{p.optional ? "Chosen students" : p.grade_name ?? "All grades"}</dd><dt>Pay before</dt><dd>{date(p.due_date)}</dd>{p.lines.map((l: Data) => [<dt key={l.head}>{l.head_name}</dt>, <dd key={`${l.head}a`}>{birr(l.amount)}</dd>])}
+          <dl className="facts"><dt>Kind</dt><dd>{p.kind_label}</dd><dt>For</dt><dd>{p.optional ? "Chosen students" : p.grade_name ?? "All grades"}</dd><dt>Pay before</dt><dd>{date(p.due_date)}</dd>{p.lines.map((l: Data) => [<dt key={l.head}>{l.head_name}</dt>, <dd key={`${l.head}a`}>{birr(l.amount)}</dd>])}
             <dt>Late fine</dt><dd>{p.fine_type === "none" ? "None" : p.fine_type === "fixed" ? `${birr(p.fine_value)} Birr` : `${num(p.fine_value)}%`}</dd><dt>Billed</dt><dd>{p.billed} students, {birr(p.unpaid)} Birr unpaid</dd></dl>
           {canEdit && <div className="actions" style={{ marginTop: "1rem" }}>
             {!p.optional && p.waiting > 0 && <button className="main-button" disabled={busy} onClick={() => confirm(`Make invoices for ${p.waiting} students? The prices of this plan freeze after that.`) && act(async () => { const r = await api(`fee-plans/${p.id}/bill`, "POST", {}); return `${r.invoices} invoices made.`; })}>Bill {p.waiting} students</button>}
             {p.billed > 0 && p.fine_type !== "none" && p.due_date < today() && <button disabled={busy} onClick={() => confirm("Add the late fine to every overdue invoice of this plan? Each invoice gets it only once.") && act(async () => { const r = await api(`fee-plans/${p.id}/fines`, "POST", {}); return r.invoices ? `Fine added to ${r.invoices} invoices.` : "Every overdue invoice already has the fine."; })}>Add late fines</button>}
             {!p.billed && <button onClick={() => set({ edit: String(p.id) })}>Change</button>}</div>}
-        </section>))}</div>}
+        </section>))}</div></>}
     </>
   );
 }

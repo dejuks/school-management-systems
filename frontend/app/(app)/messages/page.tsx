@@ -1,12 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useSession } from "@/components/session";
 import { Field, Head, Loading, Pager, Select, Tag, useAction, useUrlState } from "@/components/ui";
 import { api, useApi, type Data } from "@/lib/api";
 
 export default function Messages() {
-  const { has, years } = useSession();
+  const { has, years, date } = useSession();
   const { get, set } = useUrlState({ page: "1" });
   const year = years.find((y) => y.status === "active");
   const list = useApi(`messages?page=${get("page")}`), channels = useApi("messages/channels"), grades = useApi("grade-levels"), sections = useApi(year ? `sections?year=${year.id}` : null);
@@ -18,11 +19,11 @@ export default function Messages() {
     return () => clearTimeout(timer);
   }, [form]);
   const change = (x: Data) => setForm({ ...form, ...x });
-  const table = <section className="panel"><h2>Sent messages</h2>{!list.data ? <Loading error={list.error} /> : !list.data.results.length ? <p>Nothing sent yet.</p> : <><div className="tools"><span /><button className="small-button" onClick={() => list.reload()}>Refresh</button></div><div className="scroll"><table><thead><tr><th>To</th><th>Message</th><th>Status</th></tr></thead><tbody>{list.data.results.map((m: Data) => <tr key={m.id}><td>{m.name}<div className="quiet">{m.to}</div></td><td>{m.subject && <b>{m.subject}</b>}<div>{m.text.slice(0, 120)}</div></td><td><Tag state={m.status === "sent" ? "done" : m.status === "failed" ? "rejected" : "pending"}>{m.status_label}</Tag>{m.error && <div className="quiet">{m.error}</div>}</td></tr>)}</tbody></table></div><Pager page={Number(get("page"))} count={list.data.count} onPage={(page) => set({ page })} /></>}</section>;
+  const table = <section className="panel"><h2>Sent messages</h2>{!list.data ? <Loading error={list.error} /> : !list.data.results.length ? <p>Nothing sent yet.</p> : <><div className="tools"><span /><button className="small-button" onClick={() => list.reload()}>Refresh</button></div><div className="scroll"><table><thead><tr><th>To</th><th>Message</th><th>Status</th></tr></thead><tbody>{list.data.results.map((m: Data) => <tr key={m.id}><td>{m.name}<div className="quiet">{m.to}</div></td><td>{m.subject && <b>{m.subject}</b>}<div>{m.text.slice(0, 120)}</div></td><td><Tag state={m.status === "sent" ? "done" : m.status === "failed" ? "rejected" : "pending"}>{m.status_label}</Tag><div className="quiet">{date(m.at.slice(0, 10))} {new Date(m.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}</div>{m.error && <div className="quiet">{m.error}</div>}</td></tr>)}</tbody></table></div><Pager page={Number(get("page"))} count={list.data.count} onPage={(page) => set({ page })} /></>}</section>;
   return (
     <>
-      <Head title="Email and SMS" />
-      {channels.data && !channels.data[form.channel] && <div className="note warn">{form.channel === "sms" ? "SMS is not connected yet. Get an address and a token from an SMS provider, then fill SMS_URL and SMS_TOKEN in backend/.env and restart." : "Email is not connected yet. Fill EMAIL_HOST, EMAIL_USER and EMAIL_PASSWORD in backend/.env and restart."}</div>}
+      <Head title="Email and SMS"><Link className="button" href="/messages/rules">What parents are told</Link><Link className="button" href="/messages/phone">Phone for SMS</Link></Head>
+      {channels.data && !channels.data[form.channel] && <div className="note warn">{form.channel === "sms" ? <>SMS is not connected yet. <Link href="/messages/phone">Connect the school's phone</Link>.</> : "Email is not connected yet. Fill EMAIL_HOST, EMAIL_USER and EMAIL_PASSWORD in backend/.env and restart."}</div>}
       {!has("admin", "principal", "registrar") ? table : <div className="split"><form className="panel" onSubmit={(e) => { e.preventDefault(); if (confirm(`Send to ${count?.people ?? 0} people?`)) run(async () => { const r = await api("messages", "POST", form); change({ text: "", subject: "" }); await list.reload(); return `Sending to ${r.people} people. Refresh the list to follow it.`; }); }}><h2>New message</h2>{note}
         <div className="form"><Field label="Send by"><Select value={form.channel} onChange={(v) => change({ channel: v })} options={[{ id: "sms", name: "SMS" }, { id: "email", name: "Email" }]} /></Field>
           <Field label="To"><Select value={form.audience} onChange={(v) => change({ audience: v })} options={[{ id: "families", name: "All parents" }, { id: "grade", name: "Parents of a grade" }, { id: "section", name: "Parents of a section" }, { id: "staff", name: "All staff" }]} /></Field>

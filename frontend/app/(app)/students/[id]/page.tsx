@@ -93,7 +93,8 @@ export default function StudentPage() {
           ) : (
             <section className="sheet"><h2>Student</h2>
               <dl className="facts"><dt>Sex</dt><dd>{s.sex === "F" ? "Female" : "Male"}</dd><dt>Birth date</dt><dd>{date(s.birth_date)}</dd><dt>Birth place</dt><dd>{s.birth_place || "Not given"}</dd><dt>Nationality</dt><dd>{s.nationality}</dd>
-                <dt>Mother</dt><dd>{s.mother_name || "Not given"}</dd><dt>Address</dt><dd>{s.address || "Not given"}</dd><dt>Previous school</dt><dd>{s.previous_school || "None"}</dd><dt>Category</dt><dd>{s.category_name ?? "None"}</dd><dt>House</dt><dd>{s.house_name ?? "None"}</dd><dt>Username</dt><dd>{s.username ?? "No account"}</dd></dl>
+                <dt>Mother</dt><dd>{s.mother_name || "Not given"}</dd><dt>Address</dt><dd>{s.address || "Not given"}</dd><dt>Previous school</dt><dd>{s.previous_school || "None"}</dd><dt>Category</dt><dd>{s.category_name ?? "None"}</dd><dt>House</dt><dd>{s.house_name ?? "None"}</dd><dt>Username</dt><dd>{s.username ?? "No account"}</dd>{s.registered && <><dt>Registered by</dt><dd>{s.registered.by ?? "Not recorded"}, {date(s.registered.at)}</dd></>}</dl>
+              {office && <p style={{ margin: "1rem 0 0" }}><a href={`/api/students/${id}/registration-form`} target="_blank">Print registration form</a></p>}
               {registry && <button style={{ marginTop: "1rem" }} onClick={() => setEdit(toForm(PROFILE, s))}>Change details</button>}
             </section>
           )}

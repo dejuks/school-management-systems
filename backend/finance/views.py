@@ -11,9 +11,12 @@ from rest_framework.decorators import action, api_view
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
+from academics.models import AcademicYear, GradeLevel, School
 from academics.views import YearScoped, ensure_open, model_serializer, ro
-from accounts.api import STAFF, BaseViewSet, Pages, RolePermission, audit, csv_response, fail, notify, require, snapshot
+from accounts.api import STAFF, BaseViewSet, Pages, RolePermission, audit, csv_response, fail, require, snapshot
 from accounts.models import Role
+from config.ethiopian import months_between
+from connect.tell import Teller
 from students.access import family_users
 from students.models import Student
 from students.views import parse_date
@@ -62,6 +65,7 @@ class PlanLineSerializer(serializers.ModelSerializer):
 class PlanSerializer(serializers.ModelSerializer):
     lines = PlanLineSerializer(many=True)
     grade_name = ro("grade_level.name")
+    kind_label = ro("get_kind_display")
     year_name = ro("year.name")
     billed = serializers.IntegerField(read_only=True, default=0)
     unpaid = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True, default=0)
@@ -112,6 +116,49 @@ class FeePlanViewSet(YearScoped):
         if obj and obj.invoices.exists():
             fail("Invoices are already issued from this plan, so it cannot change. Use an adjustment on the invoice, or make a new plan.")
 
+    @action(detail=False, methods=["get", "post"])
+    @transaction.atomic
+    def monthly(self, request):
+        """GET: the months of a year. POST: one plan for every chosen month and grade, billed by itself when the month starts."""
+        data = request.query_params if request.method == "GET" else request.data
+        require(request.user, WRITE)
+        if School.get().ownership == "government":
+            fail("This is a government school, which does not take a monthly fee. A school that does can change its type in School profile.")
+        year = get_object_or_404(AcademicYear, pk=data.get("year"))
+        months = months_between(year.start_date, year.end_date, "gregorian" if data.get("calendar") == "gregorian" else "ethiopian")
+        if request.method == "GET":
+            return Response([{"id": k, "name": n, "start": a, "end": b} for k, n, a, b in months])
+        ensure_open(year)
+        chosen = [m for m in months if m[0] in set(data.get("months") or [])]
+        try:
+            day = int(data.get("due_day"))
+        except (TypeError, ValueError):
+            day = 0
+        if not chosen:
+            fail("Choose the months.")
+        if not 1 <= day <= 30:
+            fail("The last day to pay is a day of the month, 1 to 30.")
+        grades = [None] if not data.get("grades") else list(GradeLevel.objects.filter(pk__in=data["grades"]))
+        before = (Teller().rules["fee_due"].days or 0) + 1
+        made = 0
+        for _, name, start, end in chosen:
+            due = min(start + datetime.timedelta(day - 1), end)
+            for grade in grades:
+                title = f"{str(data.get('name') or 'Monthly fee').strip()[:60]}, {name}"
+                if FeePlan.objects.filter(year=year, grade_level=grade, name=title, kind="monthly").exists():
+                    continue
+                form = PlanSerializer(data={
+                    "year": year.pk, "name": title, "grade_level": grade and grade.pk, "due_date": due, "kind": "monthly", "last_day": end,
+                    "bill_on": min(start, due - datetime.timedelta(before)), "fine_type": data.get("fine_type") or "none", "fine_value": data.get("fine_value") or 0, "lines": data.get("lines") or [],
+                }, context=self.get_serializer_context())
+                form.is_valid(raise_exception=True)
+                form.save()
+                made += 1
+        if not made:
+            fail("These months already have this fee.")
+        audit(request, "create", entity="FeePlan", summary=f"{made} monthly fee plans, {year}")
+        return Response({"plans": made}, status=201)
+
     @action(detail=True, methods=["post"])
     @transaction.atomic
     def bill(self, request, pk=None):
@@ -125,9 +172,9 @@ class FeePlanViewSet(YearScoped):
         made = services.bill(plan, students)
         if not made:
             fail("There is no student left to bill with this plan.")
+        teller = Teller(request.user)
         for invoice in made:
-            notify(family_users(invoice.enrollment.student), f"New invoice: {plan.name}", f"{invoice.number}, {invoice.balance} Birr to pay before {invoice.due_date}.",
-                   f"/family/{invoice.enrollment.student_id}?tab=fees")
+            services.tell_new(teller, invoice)
         audit(request, "fees_bill", plan, after={"invoices": len(made), "amount": sum(i.balance for i in made)})
         return Response({"invoices": len(made)})
 
@@ -313,10 +360,12 @@ class InvoiceViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.
         for i in INVOICES.filter(balance__gt=0, due_date__lt=timezone.localdate()):
             student, amount = owed.get(i.enrollment.student_id, (i.enrollment.student, Decimal(0)))
             owed[i.enrollment.student_id] = (student, amount + i.balance)
-        reached = 0
+        reached, teller = 0, Teller(request.user)
         for student, amount in owed.values():
             users = [u for u in family_users(student) if u.pk != student.user_id]
-            notify(users, f"Overdue fees for {student.first_name}: {amount} Birr", "Please pay at the finance office.", f"/family/{student.pk}?tab=fees")
+            due = min(i.due_date for i in INVOICES.filter(balance__gt=0, enrollment__student=student))
+            teller.family("fee_late", student, f"Overdue fees for {student.first_name}: {amount} Birr", "Please pay at the finance office.", f"/family/{student.pk}?tab=fees",
+                          student_too=False, amount=amount, date=f"{due:%d/%m/%Y}")
             reached += bool(users)
         audit(request, "fees_remind", entity="Invoice", summary=f"{len(owed)} students overdue, {reached} families notified")
         return Response({"students": len(owed), "reached": reached})
@@ -416,7 +465,8 @@ class PaymentViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
         )
         if created:
             audit(request, "payment", payment, after={"student": student.student_no, "amount": payment.amount, "method": payment.method, "reference": payment.reference})
-            notify(family_users(student), f"Payment received: {payment.amount} Birr", f"Receipt {payment.receipt_no} for {student.first_name}.", f"/family/{student.pk}?tab=fees")
+            Teller(request.user).family("payment", student, f"Payment received: {payment.amount} Birr", f"Receipt {payment.receipt_no} for {student.first_name}.", f"/family/{student.pk}?tab=fees",
+                                        amount=payment.amount, number=payment.receipt_no)
         return Response({**PaymentSerializer(PAYMENTS.get(pk=payment.pk)).data, "credit": services.credit_of(student)}, status=201 if created else 200)
 
     @action(detail=True, methods=["post"])

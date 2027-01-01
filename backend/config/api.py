@@ -15,6 +15,8 @@ from hr import views as hr
 from learning import views as learn
 from network import views as net
 from operations import views as ops
+from paperwork import views as paper
+from students import registration as reg
 from students import views as st
 
 router = SimpleRouter(trailing_slash=False)
@@ -38,6 +40,8 @@ router.register("applications", st.ApplicationViewSet, "application")
 router.register("students", st.StudentViewSet, "student")
 router.register("enrollments", st.EnrollmentViewSet, "enrollment")
 router.register("documents", st.DocumentViewSet, "document")
+router.register("registration-periods", reg.PeriodViewSet, "registration-period")
+router.register("registration-duties", reg.DutyViewSet, "registration-duty")
 
 router.register("assessment-types", ass.AssessmentTypeViewSet, "assessment-type")
 router.register("sheets", ass.SheetViewSet, "sheet")
@@ -78,6 +82,7 @@ for prefix, view in {
     "questions": learn.QuestionViewSet, "online-exams": learn.OnlineExamViewSet, "topics": learn.TopicViewSet, "live-classes": learn.LiveClassViewSet,
     "courses": learn.CourseViewSet, "course-lessons": learn.CourseLessonViewSet,
     "tasks": con.TaskViewSet, "messages": con.OutMessageViewSet, "web-pages": con.WebPageViewSet, "web-posts": con.WebPostViewSet,
+    "approvals": paper.ApprovalViewSet,
 }.items():
     router.register(prefix, view, f"more-{prefix}")
 
@@ -131,6 +136,13 @@ urlpatterns = [
     path("syllabus-status", learn.syllabus_status),
     path("chat", con.chat),
     path("backup", con.backup),
+    path("registration", reg.desk),
+    path("sms-sender", con.sender_settings),
+    path("sms-sender/test", con.sender_test),
+    path("message-rules", con.message_rules),
+    path("papers", paper.papers),
+    path("papers/<slug:kind>", paper.paper),
+    path("approval-steps", paper.steps),
     path("reports", rep.report_list),
     path("reports/<slug:key>", rep.report_run),
     path("public/site", con.public_site),

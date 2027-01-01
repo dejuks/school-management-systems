@@ -9,9 +9,10 @@ from rest_framework.views import APIView
 
 from academics.models import School, Section, Term
 from academics.views import ensure_open
-from accounts.api import OFFICE, audit, fail, notify, require
+from accounts.api import OFFICE, audit, fail, require
 from accounts.models import Role
-from students.access import family_users, teaches_section
+from connect.tell import Teller
+from students.access import teaches_section
 from students.models import Enrollment
 from students.views import parse_date
 
@@ -43,6 +44,12 @@ def _section(request, params):
     ):
         raise PermissionDenied("You are not assigned to this section.")
     return section
+
+
+def tell_attendance(teller, enrollment, status, date, at=""):
+    student, words = enrollment.student, dict(AttendanceRecord.STATUS)[status].lower()
+    teller.family("attendance", student, f"{student.first_name} was {words} on {date}{at}", "" if status == "present" else "Contact the homeroom teacher if you did not expect this.",
+                  f"/family/{student.pk}", student_too=False, status=words + at, date=f"{date:%d/%m/%Y}", klass=str(enrollment.section or ""))
 
 
 class AttendanceView(APIView):
@@ -99,7 +106,8 @@ class AttendanceView(APIView):
         students = {e.id: e for e in Enrollment.objects.filter(section=section).select_related("student")}
         existing = {r.enrollment_id: r for r in AttendanceRecord.objects.filter(enrollment__in=students, date=date)}
         valid = dict(AttendanceRecord.STATUS)
-        changes = {}
+        changes, teller = {}, Teller(user)
+        fresh = (timezone.localdate() - date).days <= 7  # correcting an old day is not news
         for row in request.data.get("rows", []):
             enrollment = students.get(row.get("enrollment"))
             if not enrollment:
@@ -115,10 +123,8 @@ class AttendanceView(APIView):
                 defaults={"status": row["status"], "note": note, "recorded_by": user},
             )
             changes[enrollment.student.student_no] = [old.status if old else None, row["status"]]
-            if row["status"] in ("absent", "late") and (not old or old.status != row["status"]):
-                parents = [u for u in family_users(enrollment.student) if u.pk != enrollment.student.user_id]
-                notify(parents, f"{enrollment.student.first_name} was {valid[row['status']].lower()} on {date}",
-                       "Contact the homeroom teacher if you did not expect this.", f"/family/{enrollment.student_id}")
+            if fresh and not (old and old.status == row["status"]) and (row["status"] in ("absent", "late") or teller.rules["attendance"].everyone):
+                tell_attendance(teller, enrollment, row["status"], date)
         if changes:
             corrected = {k: v for k, v in changes.items() if v[0]}
             audit(request, "attendance_correct" if corrected else "attendance_record", section, after=corrected or
@@ -162,5 +168,7 @@ def scan(request):
     if created:
         audit(request, "attendance_scan", record, summary=f"{enrollment.student}, {status}")
         if status == "late":
-            notify([u for u in family_users(enrollment.student) if u.pk != enrollment.student.user_id], f"{enrollment.student.first_name} came late at {now:%H:%M}", "", f"/family/{enrollment.student_id}")
+            tell_attendance(Teller(request.user), enrollment, "late", now.date(), f" at {now:%H:%M}")
+        elif (teller := Teller(request.user)).rules["attendance"].everyone:
+            tell_attendance(teller, enrollment, "present", now.date(), f" at {now:%H:%M}")
     return Response({"name": enrollment.student.full_name, "section": str(enrollment.section or ""), "status": record.status, "new": created, "time": f"{now:%H:%M}"})

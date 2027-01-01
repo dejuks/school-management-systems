@@ -1,15 +1,12 @@
-import json
+import datetime
+import re
 import sqlite3
 import tempfile
-import threading
-import urllib.request
 import uuid
 from pathlib import Path
 
 from django.conf import settings
-from django.core.mail import send_mail
-from django.core.validators import validate_email
-from django.db import close_old_connections, connection, transaction
+from django.db import transaction
 from django.db.models import Count, Max, Q
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
@@ -21,13 +18,18 @@ from rest_framework.response import Response
 
 from academics.models import School
 from network.views import logo_url
-from accounts.api import STAFF, BaseViewSet, Pages, RolePermission, audit, fail, require
+from accounts.api import STAFF, Pages, RolePermission, audit, fail, require, snapshot
 from accounts.crud import AutoSerializer, auto_serializer, crud
 from accounts.models import Role, User
 from campuslife.models import Event
 from students.models import Enrollment, StudentGuardian
 
-from .models import ChatMessage, OutMessage, Task, WebPage, WebPost
+from . import phone
+from .jobs import finish
+from .models import ChatMessage, MessageRule, OutMessage, SmsSender, Task, WebPage, WebPost
+from .phone import number
+from .tell import EVENTS, default_rule, fill, parts, rules
+from .tell import parts as count_parts
 
 SENDERS = {Role.ADMIN, Role.PRINCIPAL, Role.REGISTRAR}
 WEB = {Role.ADMIN, Role.PRINCIPAL}
@@ -103,37 +105,12 @@ class TaskViewSet(crud(Task, read=STAFF | {Role.PARENT, Role.STUDENT}, write=STA
 # ---------- Email and SMS ----------
 
 
+def sms_sender():
+    return SmsSender.objects.get_or_create(defaults={"way": "provider" if settings.SMS_URL else "off"})[0]
+
+
 def ready(channel):
-    return bool(settings.EMAIL_HOST) if channel == "email" else bool(settings.SMS_URL)
-
-
-def deliver(message):
-    if message.channel == "email":
-        send_mail(message.subject, message.text, settings.DEFAULT_FROM_EMAIL, [message.to])
-        return
-    body = {k: v.replace("{to}", message.to).replace("{text}", message.text).replace("{sender}", settings.SMS_SENDER) for k, v in settings.SMS_BODY.items()}
-    request = urllib.request.Request(settings.SMS_URL, data=json.dumps(body).encode(), headers={"Content-Type": "application/json", "Authorization": f"Bearer {settings.SMS_TOKEN}"})
-    with urllib.request.urlopen(request, timeout=20) as answer:
-        if answer.status >= 300:
-            raise RuntimeError(f"The SMS provider answered {answer.status}")
-
-
-def send_batch(batch):
-    for message in OutMessage.objects.filter(batch=batch, status="queued").order_by("id"):
-        try:
-            deliver(message)
-            message.status = "sent"
-        except Exception as error:  # one bad number must not stop the others
-            message.status, message.error = "failed", str(error)[:300]
-        message.save(update_fields=["status", "error"])
-
-
-def _in_background(batch):
-    close_old_connections()
-    try:
-        send_batch(batch)
-    finally:
-        connection.close()
+    return bool(settings.EMAIL_HOST) if channel == "email" else phone.ready(sms_sender())
 
 
 def audience(data):
@@ -167,32 +144,144 @@ class OutMessageViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
         return Response({"email": ready("email"), "sms": ready("sms")})
 
     def create(self, request):
-        """With `preview` it only counts. Otherwise the messages are queued and sent in the background."""
+        """With `preview` it only counts. Otherwise the messages are queued, and the messenger program sends them."""
         data = request.data
         channel, text, subject = data.get("channel"), str(data.get("text", "")).strip(), str(data.get("subject", "")).strip()[:160]
         if channel not in ("email", "sms"):
             fail("Choose email or SMS.")
         to = {}
-        for name, email, phone in audience(data):
-            address = email if channel == "email" else phone
+        for name, email, mobile in audience(data):
+            address = email if channel == "email" else number(mobile)
             if address:
                 to[address] = name
-        per = 160 if text.isascii() else 70
-        parts = 1 if channel == "email" else max(1, -(-len(text) // per))
+        text = text[:1000]
+        parts = 1 if channel == "email" else count_parts(text)
         if data.get("preview"):
             return Response({"people": len(to), "parts": parts, "ready": ready(channel)})
         if not text or (channel == "email" and not subject):
             fail("Write the message." if not text else "Write the subject.")
         if not ready(channel):
-            fail("Email is not connected. Fill EMAIL_HOST in backend/.env." if channel == "email" else "SMS is not connected. Fill SMS_URL and SMS_TOKEN in backend/.env with your SMS provider's details.")
+            fail("Email is not connected. Fill EMAIL_HOST in backend/.env." if channel == "email" else "SMS is not connected. Connect the school's phone first.")
         if not to:
             fail("Nobody in this group has " + ("an email address." if channel == "email" else "a phone number."))
         batch = uuid.uuid4().hex
         with transaction.atomic():
             OutMessage.objects.bulk_create([OutMessage(batch=batch, channel=channel, name=n[:160], to=a, subject=subject, text=text, sent_by=request.user) for a, n in to.items()])
             audit(request, f"send_{channel}", entity="OutMessage", summary=f"{len(to)} people: {subject or text[:80]}")
-        threading.Thread(target=_in_background, args=(batch,), daemon=True).start()
         return Response({"people": len(to)}, status=201)
+
+
+# ---------- What parents are told, and the phone that sends it ----------
+
+
+class SenderSerializer(serializers.ModelSerializer):
+    password = serializers.CharField(write_only=True, required=False, allow_blank=True, max_length=120, trim_whitespace=False)
+    has_password = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SmsSender
+        fields = ["way", "address", "username", "password", "has_password", "sim", "pause", "daily_limit", "from_hour", "to_hour", "both_parents"]
+        extra_kwargs = {"pause": {"min_value": 2, "max_value": 300}, "daily_limit": {"min_value": 1, "max_value": 5000}, "from_hour": {"max_value": 23}, "to_hour": {"min_value": 1, "max_value": 24},
+                        "sim": {"min_value": 1, "max_value": 3}}
+
+    def get_has_password(self, obj):
+        return bool(obj.password)
+
+    def validate(self, data):
+        get = lambda f: data.get(f, getattr(self.instance, f))
+        if get("way") == "provider" and not settings.SMS_URL:
+            fail("No SMS company is set up on this server. SMS_URL in backend/.env is empty.")
+        if get("way") == "phone":
+            try:
+                data["address"] = phone.check_address(get("address"))
+            except ValueError as error:
+                raise serializers.ValidationError({"address": str(error)})
+            if not settings.PHONE_ON_NETWORK:
+                fail("This server is not in the school, so it cannot reach a phone on the school's network. Choose the phone over the internet.")
+        if get("way") in ("phone", "cloud") and not get("username"):
+            raise serializers.ValidationError({"username": "Write the user name the app shows."})
+        moved = (get("way"), data.get("address", self.instance.address)) != (self.instance.way, self.instance.address)
+        if moved and get("way") in ("phone", "cloud") and not data.get("password"):
+            # The saved password is never handed to a new address.
+            raise serializers.ValidationError({"password": "Write the password the app shows."})
+        if not data.get("password"):
+            data.pop("password", None)
+        if get("from_hour") >= get("to_hour"):
+            raise serializers.ValidationError({"to_hour": "The evening hour comes after the morning hour."})
+        return data
+
+
+@api_view(["GET", "PUT"])
+def sender_settings(request):
+    require(request.user, SENDERS if request.method == "GET" else WEB)
+    sender = sms_sender()
+    if request.method == "PUT":
+        form = SenderSerializer(sender, data=request.data, partial=True)
+        form.is_valid(raise_exception=True)
+        sender = form.save(error="", retry_at=None)
+        audit(request, "sms_sender", sender, after={"way": sender.way, "address": sender.address, "username": sender.username})
+    today = OutMessage.objects.filter(channel="sms", sent_at__date=timezone.localdate()).count()
+    return Response({**SenderSerializer(sender).data, "ready": phone.ready(sender), "provider": bool(settings.SMS_URL), "on_network": settings.PHONE_ON_NETWORK,
+                     "running": bool(sender.last_seen and (timezone.now() - sender.last_seen).total_seconds() < 90), "error": sender.error,
+                     "waiting": OutMessage.objects.filter(channel="sms", status="queued").count(), "sent_today": today})
+
+
+@api_view(["POST"])
+def sender_test(request):
+    """One SMS at once, so that a mistake in the address or the password shows here."""
+    require(request.user, WEB)
+    sender, to = sms_sender(), phone.number(request.data.get("to"))
+    if not phone.ready(sender):
+        fail("Save the phone's details first.")
+    if not to:
+        fail("Write a phone number such as 0911223344.")
+    if OutMessage.objects.filter(event="test", at__gt=timezone.now() - datetime.timedelta(minutes=1)).count() >= 3:
+        fail("Wait a minute before the next test.")
+    message = OutMessage.objects.create(batch=uuid.uuid4().hex, channel="sms", event="test", name="Test", to=to, text=f"{School.get().name}: this is a test message.", status="sending", sent_by=request.user)
+    try:
+        status, remote_id = phone.send(sender, to, message.text)
+    except (phone.Unreachable, phone.Refused, ValueError) as error:
+        finish(message, "failed", str(error))
+        return Response({"ok": False, "message": str(error)})
+    finish(message, status, remote_id=remote_id)
+    SmsSender.objects.filter(pk=sender.pk).update(error="", retry_at=None)
+    return Response({"ok": True, "message": "The phone took the message. Check that it arrives." if status == "phone" else "The SMS company took the message."})
+
+
+@api_view(["GET", "PUT"])
+def message_rules(request):
+    """GET: every event with the school's choice. PUT {event, app, sms, email, days, everyone, text}."""
+    require(request.user, SENDERS if request.method == "GET" else WEB)
+    if request.method == "PUT":
+        event = request.data.get("event")
+        if event not in EVENTS:
+            fail("Choose the event.")
+        rule = MessageRule.objects.filter(event=event).first() or default_rule(event)
+        before = snapshot(rule)
+        for field in ("app", "sms", "email", "everyone"):
+            if field in request.data:
+                setattr(rule, field, request.data[field] is True)
+        if EVENTS[event][2] and "days" in request.data:
+            try:
+                rule.days = int(request.data["days"])
+            except (TypeError, ValueError):
+                rule.days = -1
+            if not 0 <= rule.days <= 60:
+                fail("The number of days is between 0 and 60.")
+        if "text" in request.data:
+            text = str(request.data["text"] or "").strip()[:480]
+            rule.text = "" if text == EVENTS[event][5] else text
+        rule.save()
+        audit(request, "message_rule", rule, before=before, after=snapshot(rule), summary=EVENTS[event][0])
+    saved, example = rules(), {"school": School.get().name, "student": "Hana", "class": "Grade 7 A", "number": "0001", "status": "absent", "date": "12/01/2027", "fee": "Monthly fee, Tir 2019", "amount": "1500.00",
+                               "exam": "Final exam", "list": "Mathematics 12/01 08:30, English 13/01 08:30", "term": "Semester 1", "average": "87.5", "rank": "4", "result": "Promoted", "title": "Parents' meeting", "note": "At 9 in the school hall."}
+    rows = []
+    for event, (label, when, days, everyone, _, text) in EVENTS.items():
+        rule = saved[event]
+        sample = fill(rule.text or text, example)
+        rows.append({"event": event, "label": label, "when": when, "days_label": days and days[1], "everyone_label": everyone, "app": rule.app, "sms": rule.sms, "email": rule.email, "days": rule.days,
+                     "everyone": rule.everyone, "text": rule.text or text, "words": re.findall(r"\{(\w+)\}", text), "sample": sample, "parts": parts(sample)})
+    return Response({"rules": rows, "sms": ready("sms"), "email": ready("email"), "can_edit": request.user.has_role(*WEB)})
 
 
 # ---------- Public website ----------

@@ -88,14 +88,14 @@ def logo_image(school, size):
     return Image(data, width=size, height=size, kind="proportional") if data else None
 
 
-def heading(school, title):
+def heading(school, title, width=WIDTH):
     place = ", ".join(p for p in (school.kebele, school.woreda, school.zone, school.region) if p)
     contact = ", ".join(p for p in (school.phone, school.email) if p)
     items = [P(school.name, "school")]
     items += [P(line, "sub") for line in (school.motto, place, contact) if line]
     logo = logo_image(school, 20 * mm)
     if logo:
-        table = Table([[logo, items, ""]], colWidths=[24 * mm, WIDTH - 48 * mm, 24 * mm])
+        table = Table([[logo, items, ""]], colWidths=[24 * mm, width - 48 * mm, 24 * mm])
         table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0)]))
         items = [table]
     return [*items, Spacer(1, 4), HRFlowable(width="100%", color=INK, thickness=1.2), P(title, "title")]
@@ -112,8 +112,8 @@ GRID = [("BACKGROUND", (0, 0), (-1, 0), INK), ("GRID", (0, 0), (-1, -1), 0.5, RU
         ("TOPPADDING", (0, 0), (-1, -1), 3.2), ("BOTTOMPADDING", (0, 0), (-1, -1), 3.2)]
 
 
-def signatures(*names):
-    table = Table([[P("_" * 28, "sub") for _ in names], [P(n, "sub") for n in names]], colWidths=[WIDTH / len(names)] * len(names))
+def signatures(*names, width=WIDTH):
+    table = Table([[P("_" * 28, "sub") for _ in names], [P(n, "sub") for n in names]], colWidths=[width / len(names)] * len(names))
     return [Spacer(1, 26), table]
 
 
@@ -215,9 +215,9 @@ def scale_key(scale, marking="both"):
     return f"Grades: {'; '.join(parts)}. Pass mark: {number(scale.pass_mark)}. INC = incomplete, EX = exempt."
 
 
-def _build(story, title):
+def _build(story, title, pagesize=A4):
     buffer = io.BytesIO()
-    SimpleDocTemplate(buffer, pagesize=A4, leftMargin=16 * mm, rightMargin=16 * mm, topMargin=12 * mm, bottomMargin=12 * mm, title=title).build(story)
+    SimpleDocTemplate(buffer, pagesize=pagesize, leftMargin=16 * mm, rightMargin=16 * mm, topMargin=12 * mm, bottomMargin=12 * mm, title=title).build(story)
     return buffer.getvalue()
 
 

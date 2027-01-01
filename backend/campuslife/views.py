@@ -14,7 +14,9 @@ from academics.models import School, TeachingAssignment
 from academics.views import ensure_open, model_serializer, ro
 from accounts.api import OFFICE, STAFF, BaseViewSet, audit, fail, notify, require, snapshot
 from accounts.models import Role, User
-from students.access import family_users, visible_students
+from connect.jobs import tell_event
+from connect.tell import Teller
+from students.access import visible_students
 from students.models import Enrollment, Student, normalize_phone
 from students.views import parse_date
 
@@ -313,8 +315,9 @@ class HomeworkViewSet(BaseViewSet):
         upload = self.request.FILES.get("file")
         work = serializer.save(created_by=self.request.user, **(checked_file(upload) if upload else {}))
         audit(self.request, "homework_add", work)
+        teller, subject = Teller(self.request.user), str(work.assignment.curriculum.subject)
         for e in Enrollment.objects.filter(section=work.assignment.section, status="active").select_related("student__user"):
-            notify(family_users(e.student), f"Homework: {work.assignment.curriculum.subject}", f"{work.title}, due {work.due_on}", "/homework")
+            teller.family("homework", e.student, f"Homework: {subject}", f"{work.title}, due {work.due_on}", "/homework", title=f"{subject}: {work.title}", date=f"{work.due_on:%d/%m/%Y}")
 
     def students(self, work):
         rows = Enrollment.objects.filter(section=work.assignment.section, status__in=["active", "completed"]).select_related("student")
@@ -429,22 +432,13 @@ class NoticeViewSet(BaseViewSet):
         if notice.show_from > timezone.localdate():
             return
         users = set()
+        if notice.audience != "staff":
+            active = Enrollment.objects.filter(status="active", year__status="active")
+            Teller(self.request.user).families("notice", active.filter(grade_level=notice.grade_level) if notice.grade_level_id else active,
+                                               notice.title, notice.text[:300], "/notices", title=notice.title, note=notice.text[:300])
         if notice.audience != "families":
             users |= set(User.objects.filter(is_active=True, role_links__role__in=STAFF))
-        if notice.audience != "staff":
-            active = Enrollment.objects.filter(status="active")
-            if notice.grade_level_id:
-                active = active.filter(grade_level=notice.grade_level)
-            users |= set(User.objects.filter(is_active=True).filter(
-                Q(student__enrollments__in=active) | Q(guardian__student_links__in=_links(active))
-            ))
         notify(users - {self.request.user}, notice.title, notice.text[:300], "/notices")
-
-
-def _links(enrollments):
-    from students.models import StudentGuardian
-
-    return StudentGuardian.objects.filter(portal_access=True, student__in=enrollments.values("student"))
 
 
 class EventViewSet(BaseViewSet):
@@ -463,6 +457,17 @@ class EventViewSet(BaseViewSet):
             get = lambda f: data.get(f, getattr(obj, f, None))
             if get("end") < get("start"):
                 fail("The last day comes before the first day.")
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        """Families hear about a date at once, and again before the day (connect/jobs.py)."""
+        super().perform_create(serializer)
+        event = serializer.instance
+        if event.audience != "staff" and event.end >= timezone.localdate():
+            teller = Teller(self.request.user)
+            tell_event(teller, event)
+            if (event.start - timezone.localdate()).days <= (teller.rules["meeting"].days or 0):
+                teller._once(f"event:{event.pk}:{event.start}")  # no second message on the same day
 
 
 def desk_tasks(user):

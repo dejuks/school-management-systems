@@ -51,6 +51,7 @@ INSTALLED_APPS = [
     "operations",
     "learning",
     "connect",
+    "paperwork",
 ]
 
 MIDDLEWARE = [
@@ -133,6 +134,8 @@ EMAIL_USE_TLS = os.getenv("EMAIL_TLS", "1") == "1"
 EMAIL_TIMEOUT = 20
 DEFAULT_FROM_EMAIL = os.getenv("EMAIL_FROM", EMAIL_HOST_USER or "school@example.com")
 # SMS: a POST request with a JSON body and a bearer token, which most providers accept.
+# A server inside the school may hand SMS to a phone on the same network. Switched off on a public server.
+PHONE_ON_NETWORK = os.getenv("PHONE_ON_NETWORK", "1" if DEBUG else "0") == "1"
 SMS_URL = os.getenv("SMS_URL", "")
 SMS_TOKEN = os.getenv("SMS_TOKEN", "")
 SMS_SENDER = os.getenv("SMS_SENDER", "")

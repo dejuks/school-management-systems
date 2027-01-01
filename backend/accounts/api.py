@@ -24,7 +24,7 @@ STAFF = {Role.ADMIN, Role.PRINCIPAL, Role.DIRECTOR, Role.REGISTRAR, Role.TEACHER
 OFFICE = {Role.ADMIN, Role.PRINCIPAL, Role.DIRECTOR, Role.REGISTRAR, Role.AUDITOR}
 ACADEMIC = {Role.PRINCIPAL, Role.DIRECTOR}
 CONFIG = {Role.ADMIN, Role.PRINCIPAL, Role.DIRECTOR}
-REGISTRY = {Role.REGISTRAR, Role.PRINCIPAL}
+REGISTRY = {Role.REGISTRAR, Role.PRINCIPAL}  # student records; in the registration period also teachers with a duty (students/registration.py)
 
 
 def require(user, roles, message="Your role does not allow this action."):
@@ -34,6 +34,8 @@ def require(user, roles, message="Your role does not allow this action."):
 
 def client_ip(request):
     """Next.js runs on the same machine and passes the visitor's address on."""
+    if request is None:  # a daily job, not a person
+        return None
     address = request.META.get("REMOTE_ADDR") or None
     if address in ("127.0.0.1", "::1"):
         forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "").split(",")[-1].strip().removeprefix("::ffff:")

@@ -16,6 +16,7 @@ from academics.views import YearScoped, ensure_open, model_serializer, ro
 from accounts.api import ACADEMIC, OFFICE, STAFF, audit, csv_response, fail, notify, require, snapshot
 from accounts.models import Role
 from attendance.views import attendance_counts
+from connect.tell import Teller
 from students.access import family_users, sees_unpublished, visible_enrollments, visible_students
 from students.models import Enrollment
 from students.services import enroll, find_section, log_event
@@ -523,9 +524,12 @@ def publish_section(request):
     MarkSheet.objects.filter(pk__in=[s.pk for s in sheets]).update(state="published")
     engine.compute_term(section, term)
     TermResult.objects.filter(term=term, enrollment__section=section).update(published=True)
+    teller = Teller(request.user)
+    totals = {t.enrollment_id: t for t in TermResult.objects.filter(term=term, enrollment__section=section)}
     for e in engine.term_enrollments(section, term).select_related("student__user"):
-        notify(family_users(e.student), f"{term.name} results are ready", f"Open the results of {e.student.first_name}.",
-               f"/family/{e.student_id}")
+        t = totals.get(e.id)
+        teller.family("results", e.student, f"{term.name} results are ready", f"Open the results of {e.student.first_name}.", f"/family/{e.student_id}",
+                      term=term.name, average=t and t.average, rank=t and t.rank, klass=str(section))
     audit(request, "results_publish", section, after={"subjects": len(sheets)}, summary=f"{section}, {term.name}")
     return Response({"published": True})
 
@@ -706,13 +710,13 @@ def promotion_approve(request):
     engine.compute_year(section)  # never approve numbers that are out of date
     results = AnnualResult.objects.filter(enrollment__section=section, state="calculated").select_related("enrollment__student")
     ready = results.exclude(decision="incomplete")
-    count = 0
+    count, teller = 0, Teller(request.user)
     for r in ready:
         r.state, r.decided_by, r.decided_at = "approved", request.user, timezone.now()
         r.save()
         count += 1
-        notify(family_users(r.enrollment.student), f"Yearly result of {r.enrollment.student.first_name}: {r.get_decision_display()}",
-               "", f"/family/{r.enrollment.student_id}")
+        teller.family("promotion", r.enrollment.student, f"Yearly result of {r.enrollment.student.first_name}: {r.get_decision_display()}",
+                      "", f"/family/{r.enrollment.student_id}", result=r.get_decision_display(), average=r.average, rank=r.rank)
     if not count:
         fail("There are no complete results waiting for approval.")
     left = AnnualResult.objects.filter(enrollment__section=section, state="calculated").count()

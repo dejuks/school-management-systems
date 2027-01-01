@@ -3,8 +3,8 @@ import datetime
 import io
 
 from django.db import transaction
-from django.db.models import Q
-from django.http import FileResponse
+from django.db.models import OuterRef, Q, Subquery
+from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import mixins, serializers, viewsets
@@ -22,7 +22,8 @@ from accounts.crud import crud
 from accounts.models import Role
 
 from .access import visible_enrollments, visible_students
-from .models import RELATIONSHIPS, Application, Document, Enrollment, Guardian, House, Student, StudentCategory, StudentGuardian, normalize_phone
+from .models import RELATIONSHIPS, Application, Document, Enrollment, Guardian, House, Student, StudentCategory, StudentEvent, StudentGuardian, normalize_phone
+from .registration import may_register, registered_by
 from .services import (
     check_section, create_family_logins, enroll, find_section, link_guardian, log_event, next_application_no,
     next_student_no, possible_duplicates,
@@ -148,36 +149,55 @@ class ApplicationViewSet(BaseViewSet):
             fail("Only an accepted applicant can be enrolled.")
         if application.offer_expires and application.offer_expires < timezone.localdate():
             fail("The offer has expired. Set a new expiry date first.")
-        same = [d for d in possible_duplicates(
-            application.first_name, application.father_name, application.birth_date, application.guardian_phone,
-            application.pk,
-        ) if d["type"] == "student"]
-        if same and not request.data.get("confirm_not_duplicate"):
-            raise ValidationError({"detail": "A student with these details already exists.", "duplicates": same})
-        section = None
-        if request.data.get("section"):
-            section = get_object_or_404(Section, pk=request.data["section"])
-        shared = ["first_name", "father_name", "grandfather_name", "sex", "birth_date", "birth_place", "nationality",
-                  "mother_name", "address", "previous_school"]
-        student = Student.objects.create(
-            student_no=next_student_no(), **{f: getattr(application, f) for f in shared}
-        )
-        link_guardian(
-            student, name=application.guardian_name, phone=application.guardian_phone,
-            email=application.guardian_email, relationship=application.guardian_relationship, primary=True,
-        )
-        application.documents.update(student=student)
-        date = request.data.get("enrolled_on")
-        enrollment = enroll(
-            student, application.year, application.grade_level, section=section, stream=application.stream,
-            entry="transfer_in" if application.previous_school else "new",
-            enrolled_on=parse_date(date, "enrollment date") if date else None, user=request.user,
-        )
-        application.student, application.status = student, "enrolled"
-        application.save()
-        logins = create_family_logins(student) if request.data.get("create_logins", True) else []
-        audit(request, "enroll", student, after={"application": application.application_no, "enrollment": enrollment.pk})
+        student, logins = admit(request, application)
         return Response({"student": student.id, "student_no": student.student_no, "logins": logins}, status=201)
+
+
+def welcome(enrollment, tell=True):
+    """After any enrollment: the fees of registration, and a word to the family."""
+    from connect.tell import Teller
+    from finance.services import bill_registration
+
+    bill_registration(enrollment)
+    if tell:
+        student = enrollment.student
+        Teller().family("registered", student, f"{student.first_name} is registered", f"{enrollment.section or enrollment.grade_level}, student number {student.student_no}.",
+                        f"/family/{student.pk}", number=student.student_no, klass=str(enrollment.section or enrollment.grade_level))
+
+
+def admit(request, application):
+    """The one way from an application to a student, for the admission steps and for direct registration."""
+    same = [d for d in possible_duplicates(
+        application.first_name, application.father_name, application.birth_date, application.guardian_phone,
+        application.pk,
+    ) if d["type"] == "student"]
+    if same and not request.data.get("confirm_not_duplicate"):
+        raise ValidationError({"detail": "A student with these details already exists.", "duplicates": same})
+    section = None
+    if request.data.get("section"):
+        section = get_object_or_404(Section, pk=request.data["section"])
+    shared = ["first_name", "father_name", "grandfather_name", "sex", "birth_date", "birth_place", "nationality",
+              "mother_name", "address", "previous_school"]
+    student = Student.objects.create(
+        student_no=next_student_no(), **{f: getattr(application, f) for f in shared}
+    )
+    link_guardian(
+        student, name=application.guardian_name, phone=application.guardian_phone,
+        email=application.guardian_email, relationship=application.guardian_relationship, primary=True,
+    )
+    application.documents.update(student=student)
+    date = request.data.get("enrolled_on")
+    enrollment = enroll(
+        student, application.year, application.grade_level, section=section, stream=application.stream,
+        entry="transfer_in" if application.previous_school else "new",
+        enrolled_on=parse_date(date, "enrollment date") if date else None, user=request.user,
+    )
+    application.student, application.status = student, "enrolled"
+    application.save()
+    logins = create_family_logins(student) if request.data.get("create_logins", True) else []
+    welcome(enrollment)
+    audit(request, "enroll", student, after={"application": application.application_no, "enrollment": enrollment.pk})
+    return student, logins
 
 
 @api_view(["GET"])
@@ -254,10 +274,19 @@ class StudentListSerializer(serializers.ModelSerializer):
     full_name = ro("full_name")
     status_label = ro("get_status_display")
     current = serializers.SerializerMethodField()
+    registered = serializers.SerializerMethodField()
 
     class Meta:
         model = Student
-        fields = ["id", "student_no", "full_name", "sex", "birth_date", "status", "status_label", "current"]
+        fields = ["id", "student_no", "full_name", "sex", "birth_date", "status", "status_label", "current", "registered"]
+
+    def get_registered(self, obj):
+        """Who registered the student, and when. Only the office sees it."""
+        request = self.context.get("request")
+        if not request or not request.user.has_role(*OFFICE):
+            return None
+        by = f"{getattr(obj, 'by_first', None) or ''} {getattr(obj, 'by_last', None) or ''}".strip()
+        return {"at": obj.created_at, "by": by or None}
 
     def get_current(self, obj):
         rows = [e for e in obj.enrollments.all() if e.year.status == "active"] or list(obj.enrollments.all())
@@ -316,7 +345,9 @@ class StudentViewSet(BaseViewSet):
 
     def get_queryset(self):
         params = self.request.query_params
-        qs = super().get_queryset().filter(pk__in=visible_students(self.request.user))
+        first = StudentEvent.objects.filter(student=OuterRef("pk"), kind="enrolled").order_by("id")
+        qs = super().get_queryset().filter(pk__in=visible_students(self.request.user)).annotate(
+            by_first=Subquery(first.values("by__first_name")[:1]), by_last=Subquery(first.values("by__last_name")[:1]))
         if self.action not in ("list", "export"):
             return qs
         if params.get("q"):
@@ -336,8 +367,56 @@ class StudentViewSet(BaseViewSet):
             qs = qs.filter(enrollments__section=None, enrollments__status="active", **active)
         return qs.distinct()
 
+    EXTRA = ("national_id", "category", "house")
+
+    def roles_for_write(self):
+        # Registration itself also belongs to teachers with a duty; may_register checks the period and the grade.
+        return REGISTRY | {Role.TEACHER} if self.action == "create" else super().roles_for_write()
+
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
-        fail("Register a new student through Admissions, or import a list.")
+        """Registration in one step: the student, the guardians, the class and the sign-in accounts."""
+        form = ApplicationSerializer(data={k: request.data[k] for k in PublicApplyView.FIELDS if k in request.data})
+        form.is_valid(raise_exception=True)
+        year = form.validated_data["year"]
+        ensure_open(year)
+        may_register(request.user, year, form.validated_data["grade_level"])
+        extra = StudentSerializer(data={k: request.data[k] for k in self.EXTRA if k in request.data}, partial=True, context=self.get_serializer_context())
+        extra.is_valid(raise_exception=True)
+        application = form.save(application_no=next_application_no(year), status="offered", decision_note="Registered directly at the office")
+        student, logins = admit(request, application)
+        for field, value in extra.validated_data.items():
+            setattr(student, field, value)
+        student.save()
+        second = request.data.get("second_guardian") or {}
+        if str(second.get("name", "")).strip():
+            if len(normalize_phone(second.get("phone"))) < 9:
+                fail("Enter the full phone number of the second guardian.")
+            if second.get("relationship") not in dict(RELATIONSHIPS):
+                fail("Choose the relationship of the second guardian.")
+            if normalize_phone(second["phone"]) == application.guardian_phone:
+                fail("The two guardians need different phone numbers.")
+            link_guardian(student, name=str(second["name"]).strip()[:160], phone=second["phone"], relationship=second["relationship"])
+            if request.data.get("create_logins", True):
+                logins += create_family_logins(student)
+        from finance.models import Invoice
+
+        owed = Invoice.objects.filter(enrollment__student=student).select_related("plan")
+        return Response({"student": student.id, "student_no": student.student_no, "name": student.full_name, "logins": logins,
+                         "fees": [{"name": i.plan.name, "balance": i.balance, "due_date": i.due_date} for i in owed]}, status=201)
+
+    @action(detail=True, methods=["get"], url_path="registration-form")
+    def registration_form(self, request, pk=None):
+        """One page to print, sign and keep in the student's file."""
+        from .forms import registration_form
+
+        if request.user.has_role(*OFFICE):
+            student = self.get_object()
+        else:
+            student = get_object_or_404(registered_by(request.user), pk=pk)
+        response = HttpResponse(registration_form(student), content_type="application/pdf")
+        response["Content-Disposition"] = f'inline; filename="registration-{student.student_no}.pdf"'
+        return response
 
     @action(detail=False, methods=["get"])
     def export(self, request):
@@ -438,7 +517,7 @@ class StudentViewSet(BaseViewSet):
                     **{f: row[f] for f in ("first_name", "father_name", "grandfather_name", "mother_name", "address", "previous_school")},
                 )
                 link_guardian(student, name=row["guardian_name"], phone=phone, relationship=relationship, primary=True)
-                enroll(student, year, grade, section=section, stream=stream, user=request.user)
+                welcome(enroll(student, year, grade, section=section, stream=stream, user=request.user), tell=False)
             audit(request, "student_import", entity="Student", summary=f"{len(ready)} students imported into {year}")
         return Response({"rows": report, "total": len(rows), "errors": bad, "saved": commit})
 
@@ -581,6 +660,9 @@ class DocumentViewSet(BaseViewSet):
     filters = {"application": "application_id", "student": "student_id"}
     http_method_names = ["get", "post", "delete"]
 
+    def roles_for_write(self):
+        return REGISTRY | {Role.TEACHER} if self.action == "create" else super().roles_for_write()
+
     def create(self, request, *args, **kwargs):
         upload = request.FILES.get("file")
         if not upload:
@@ -596,8 +678,10 @@ class DocumentViewSet(BaseViewSet):
             fail("Choose the document type.")
         owner = {}
         if request.data.get("student"):
-            owner["student"] = get_object_or_404(Student, pk=request.data["student"])
+            # A teacher adds papers only to students they registered themselves.
+            owner["student"] = get_object_or_404(Student.objects.all() if request.user.has_role(*REGISTRY) else registered_by(request.user), pk=request.data["student"])
         elif request.data.get("application"):
+            require(request.user, REGISTRY)
             owner["application"] = get_object_or_404(Application, pk=request.data["application"])
         else:
             fail("The document must belong to a student or an application.")

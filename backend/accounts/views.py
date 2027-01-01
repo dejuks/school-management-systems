@@ -15,7 +15,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from .api import OFFICE, BaseViewSet, Pages, RolePermission, audit, client_ip, fail, temp_password
+from .api import OFFICE, STAFF, BaseViewSet, Pages, RolePermission, audit, client_ip, fail, temp_password
 from .models import AuditLog, LoginEvent, Notification, Role, User, UserRole
 from .tenancy import UNSET, in_school
 
@@ -342,6 +342,16 @@ def dashboard(request):
     def task(count, text, link):
         if count:
             data["tasks"].append({"count": count, "text": text, "link": link})
+
+    from paperwork.models import Approval
+    from paperwork.views import may_decide
+    from students.registration import open_duties
+
+    if user.has_role(*STAFF):
+        task(sum(may_decide(a, user) for a in Approval.objects.filter(state="waiting").defer("pdf")), "documents to approve", "/approvals?state=mine")
+    duties = open_duties(user) if user.has_role(Role.TEACHER) else []
+    for duty in duties:
+        task(duty.grades.count(), f"grades to register until {duty.period.closes:%d %b}", "/students/new")
 
     from campuslife.models import Event
     from campuslife.views import desk_tasks, for_audience

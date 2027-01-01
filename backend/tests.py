@@ -143,9 +143,9 @@ class SchoolYearTests(TestCase):
         rows = [{"enrollment": e, "status": s} for e, s in ((ea, "present"), (eb, "absent"), (ec, "late"))]
         self.ok(t1.put("/api/attendance", {"section": self.section.id, "date": str(day), "rows": rows}, format="json"))
         parent = Guardian.objects.get(phone="+251911000002").user
-        self.assertEqual(parent.notifications.count(), 1)
+        self.assertEqual(parent.notifications.filter(title__contains="absent").count(), 1)
         self.ok(t1.put("/api/attendance", {"section": self.section.id, "date": str(day), "rows": rows}, format="json"))
-        self.assertEqual(parent.notifications.count(), 1, "saving twice must not alert twice")
+        self.assertEqual(parent.notifications.filter(title__contains="absent").count(), 1, "saving twice must not alert twice")
         old_day = day - datetime.timedelta(days=10)
         old_day -= datetime.timedelta(days=1 if old_day.weekday() == 6 else 0)
         late = {"section": self.section.id, "date": str(old_day), "rows": rows}
@@ -594,7 +594,7 @@ class MoreModulesTests(OfficeTests):
 
     def test_chat_and_messages(self):
         from connect.models import OutMessage
-        from connect.views import send_batch
+        from connect.jobs import send_emails
         from django.core import mail
         from django.test import override_settings
         parent, teacher = self.as_("parent"), User.objects.get(username="alemitu")
@@ -609,7 +609,7 @@ class MoreModulesTests(OfficeTests):
         self.ok(parent.post("/api/messages", body, format="json"), 403)
         with override_settings(EMAIL_HOST="mail.example.com"):
             OutMessage.objects.create(batch="b", channel="email", name="A", to="a@example.com", subject="Hi", text="x", sent_by=teacher)
-            send_batch("b")
+            send_emails()
         self.assertEqual((len(mail.outbox), OutMessage.objects.get().status), (1, "sent"))
 
     def test_website_reports_and_backup(self):
@@ -690,7 +690,7 @@ class ManySchoolsTests(TestCase):
         from django.apps import apps
 
         shared = {"School", "User", "UserRole", "LoginEvent", "Notification", "Area", "PublicExam"}
-        ours = [m for m in apps.get_models() if m.__module__.split(".")[0] in {"accounts", "academics", "students", "attendance", "assessment", "finance", "campuslife", "hr", "operations", "learning", "connect", "network"}]
+        ours = [m for m in apps.get_models() if m.__module__.split(".")[0] in {"accounts", "academics", "students", "attendance", "assessment", "finance", "campuslife", "hr", "operations", "learning", "connect", "network", "paperwork"}]
         for model in ours:
             if model.__name__ not in shared:
                 self.assertIn("school", [f.name for f in model._meta.fields], model.__name__)
@@ -959,3 +959,371 @@ class ManySchoolsTests(TestCase):
         self.assertIn(t["id"], [x["id"] for x in self.ok(boss.get("/api/teachers?status=left"))])
         # The teachers who already had accounts have a record as well.
         self.assertEqual({x["username"] for x in self.ok(boss.get("/api/teachers"))}, {"alemitu", "bikila", "selam", "daniel"})
+
+    def test_student_is_registered_in_one_step(self):
+        """The registrar registers. The administrator only plans the period and the duties."""
+        school = School.objects.get(code="STARS")
+        with in_school(school):
+            clerk = User.objects.create(username="stars.desk", first_name="Desk", last_name="Clerk", school=school)
+            UserRole.objects.create(user=clerk, role="registrar")
+        desk = self.as_("stars.desk")
+        with in_school(school):
+            year, grade = AcademicYear.objects.get(), GradeLevel.objects.get(order=0)
+            section, count = Section.objects.get(grade_level=grade), Student.objects.count()
+        with in_school(self.a):
+            foreign = Section.objects.first()
+        body = {"first_name": "Nafisa", "father_name": "Jemal", "sex": "F", "birth_date": "2021-02-03", "year": year.pk, "grade_level": grade.pk, "section": section.pk,
+                "guardian_name": "Jemal Ali", "guardian_phone": "0912000001", "guardian_relationship": "father",
+                "second_guardian": {"name": "Zeyneb Umer", "phone": "0912000002", "relationship": "mother"}}
+        # Whatever is wrong, nothing is half saved.
+        self.ok(desk.post("/api/students", {**body, "section": foreign.pk}, format="json"), 404)
+        self.ok(desk.post("/api/students", {**body, "second_guardian": {"name": "Z", "phone": "1", "relationship": "mother"}}, format="json"), 400)
+        self.ok(desk.post("/api/students", {**body, "second_guardian": {"name": "Z", "phone": "0912000001", "relationship": "mother"}}, format="json"), 400)
+        self.ok(desk.post("/api/students", {**body, "birth_date": "2050-01-01"}, format="json"), 400)
+        self.assertEqual(Student.all_schools.filter(school=school).count(), count)
+        self.assertFalse(Application.all_schools.filter(first_name="Nafisa").exists())
+        for name in ("stars.teacher", "stars.admin", "parent", "superadmin", "accountant", "director"):
+            self.ok(self.as_(name).post("/api/students", body, format="json"), 403)
+        made = self.ok(desk.post("/api/students", body, format="json"), 201)
+        self.assertEqual(sorted(x["role"] for x in made["logins"]), ["parent", "parent", "student"])
+        record = self.ok(desk.get(f"/api/students/{made['student']}"))
+        self.assertEqual((record["current"]["section_id"], len(record["guardians"]), record["registered"]["by"]), (section.pk, 2, "Desk Clerk"))
+        again = desk.post("/api/students", body, format="json")
+        self.assertEqual((again.status_code, again.data["duplicates"][0]["number"]), (400, made["student_no"]))
+        self.ok(desk.post("/api/students", {**body, "confirm_not_duplicate": True}, format="json"), 201)
+        self.ok(desk.post("/api/documents", {"student": made["student"], "type": "photo", "file": SimpleUploadedFile("p.png", b"\x89PNG\r\n\x1a\n" + b"0" * 20)}), 201)
+        paper = desk.get(f"/api/students/{made['student']}/registration-form")
+        self.assertTrue(paper.content.startswith(b"%PDF"))
+        self.ok(self.as_("boku.admin").get(f"/api/students/{made['student']}/registration-form"), 404)
+        self.assertIsNone(next(iter(self.ok(self.as_("stars.teacher").get("/api/students"))["results"]))["registered"])
+
+
+class FakePhone:
+    """Stands in for the Android app: the same addresses and answers."""
+
+    def __enter__(self):
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from unittest.mock import patch
+
+        taken = self.taken = []
+        self.code, self.state = 202, "Delivered"
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self, code, body):
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if outer.code == 202:
+                    taken.append({"path": self.path, "auth": self.headers["Authorization"], **body})
+                self.answer(outer.code, {"id": f"m-{len(taken)}", "state": "Pending"})
+
+            def do_GET(self):
+                self.answer(200, {"id": self.path.rsplit("/", 1)[1], "state": outer.state, "recipients": [{"error": "No airtime"}]})
+
+            def log_message(self, *args):
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.patch = patch("connect.phone.check_address", lambda a: f"127.0.0.1:{self.server.server_port}")
+        self.patch.start()
+        return self
+
+    def __exit__(self, *args):
+        self.patch.stop()
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@override_settings(PHONE_ON_NETWORK=True)
+class SchoolDayTests(OfficeTests):
+    """Registration duty, monthly fees, messages to parents, documents and their approval."""
+
+    def connect(self):
+        boss = self.as_("principal")
+        self.ok(boss.put("/api/sms-sender", {"way": "phone", "address": "192.168.1.20:8080", "username": "sms", "password": "secret", "pause": 2, "from_hour": 0, "to_hour": 24}, format="json"))
+        return boss
+
+    def send_all(self):
+        from connect.jobs import send_sms
+        from connect.models import OutMessage, SmsSender
+
+        for _ in range(OutMessage.objects.filter(status="queued").count() + 1):
+            send_sms(SmsSender.objects.get())
+
+    def test_teacher_registers_only_in_the_period_and_only_own_grades(self):
+        admin, teacher, today = self.as_("admin"), self.as_("alemitu"), timezone.localdate()
+        nine, ten = GradeLevel.objects.get(order=9), GradeLevel.objects.get(order=10)
+        body = {"first_name": "Nafisa", "father_name": "Jemal", "sex": "F", "birth_date": "2012-02-03", "year": self.year.pk, "grade_level": nine.pk, "guardian_name": "Jemal Ali", "guardian_phone": "0912000001", "guardian_relationship": "father"}
+        self.ok(admin.post("/api/students", body, format="json"), 403)
+        self.ok(teacher.post("/api/students", body, format="json"), 403)
+        self.assertFalse(self.ok(teacher.get("/api/registration"))["open"])
+        period = self.ok(admin.post("/api/registration-periods", {"year": self.year.pk, "name": "Main", "opens": str(today + datetime.timedelta(1)), "closes": str(today + datetime.timedelta(9))}, format="json"), 201)
+        duty = {"period": period["id"], "teacher": User.objects.get(username="alemitu").pk, "grades": [nine.pk]}
+        self.ok(teacher.post("/api/registration-duties", duty, format="json"), 403)
+        self.ok(admin.post("/api/registration-duties", {**duty, "teacher": User.objects.get(username="accountant").pk}, format="json"), 400)
+        made = self.ok(admin.post("/api/registration-duties", duty, format="json"), 201)
+        self.ok(admin.post("/api/registration-duties", duty, format="json"), 409)
+        self.ok(teacher.post("/api/students", body, format="json"), 403)  # not open yet
+        self.ok(admin.patch(f"/api/registration-periods/{period['id']}", {"opens": str(today)}, format="json"))
+        desk = self.ok(teacher.get("/api/registration"))
+        self.assertEqual((desk["open"], [g["id"] for g in desk["grade_levels"]]), (True, [nine.pk]))
+        self.ok(teacher.post("/api/students", {**body, "grade_level": ten.pk}, format="json"), 403)
+        student = self.ok(teacher.post("/api/students", body, format="json"), 201)
+        # Two grades for one teacher.
+        self.ok(admin.patch(f"/api/registration-duties/{made['id']}", {"grades": [nine.pk, ten.pk]}, format="json"))
+        self.ok(teacher.post("/api/students", {**body, "first_name": "Hawi", "grade_level": ten.pk, "stream": None, "guardian_phone": "0912000009"}, format="json"), 201)
+        # Papers and the form: only for students this teacher registered.
+        other = Student.objects.order_by("id").first()
+        photo = lambda pk: {"student": pk, "type": "photo", "file": SimpleUploadedFile("p.png", b"\x89PNG\r\n\x1a\n" + b"0" * 20)}
+        self.ok(teacher.post("/api/documents", photo(student["student"])), 201)
+        self.ok(teacher.post("/api/documents", photo(other.pk)), 404)
+        self.assertTrue(teacher.get(f"/api/students/{student['student']}/registration-form").content.startswith(b"%PDF"))
+        self.ok(teacher.get(f"/api/students/{other.pk}/registration-form"), 404)
+        self.ok(teacher.patch(f"/api/students/{other.pk}", {"first_name": "X"}, format="json"), 403)
+        self.assertEqual(self.ok(admin.get(f"/api/registration-duties?period={period['id']}"))[0]["registered"], 2)
+        # After the last day it stops.
+        self.ok(admin.patch(f"/api/registration-periods/{period['id']}", {"opens": str(today - datetime.timedelta(5)), "closes": str(today - datetime.timedelta(1))}, format="json"))
+        self.ok(teacher.post("/api/students", {**body, "first_name": "Late"}, format="json"), 403)
+
+    def test_registration_and_monthly_fees_and_reminders(self):
+        from connect.jobs import daily
+        from connect.models import OutMessage
+        from finance.models import FeeHead, FeePlan, Invoice
+
+        money, boss, today = self.as_("accountant"), self.connect(), timezone.localdate()
+        head = FeeHead.objects.create(name="Monthly")
+        months = self.ok(money.get(f"/api/fee-plans/monthly?year={self.year.pk}"))
+        now = next(m for m in months if str(m["start"]) <= str(today) <= str(m["end"]) or m is months[-1])
+        past = months[0]
+        body = {"year": self.year.pk, "months": [past["id"], now["id"]], "due_day": 30, "lines": [{"head": head.pk, "amount": "500"}], "grades": [GradeLevel.objects.get(order=9).pk]}
+        School.objects.update(ownership="government")
+        self.ok(money.post("/api/fee-plans/monthly", body, format="json"), 400)
+        School.objects.update(ownership="private")
+        self.ok(self.as_("alemitu").post("/api/fee-plans/monthly", body, format="json"), 403)
+        self.assertEqual(self.ok(money.post("/api/fee-plans/monthly", body, format="json"), 201)["plans"], 2)
+        self.ok(money.post("/api/fee-plans/monthly", body, format="json"), 400)
+        plan = FeePlan.objects.get(kind="monthly", name__endswith=now["name"])
+        self.ok(money.post("/api/fee-plans", {"year": self.year.pk, "name": "Registration", "kind": "registration", "due_date": str(today - datetime.timedelta(3)), "lines": [{"head": head.pk, "amount": "300"}]}, format="json"), 201)
+        made = self.ok(self.as_("registrar").post("/api/students", {"first_name": "Nafisa", "father_name": "Jemal", "sex": "F", "birth_date": "2012-02-03", "year": self.year.pk, "grade_level": GradeLevel.objects.get(order=9).pk,
+                       "guardian_name": "Jemal Ali", "guardian_phone": "0912000001", "guardian_relationship": "father"}, format="json"), 201)
+        # The month that ended before the student came is not billed.
+        self.assertEqual(sorted(f["name"] for f in made["fees"]), sorted(["Registration", plan.name]))
+        self.assertTrue(all(str(f["due_date"]) >= str(today) for f in made["fees"]))
+        # The job bills the others once, and reminds once.
+        due = plan.due_date
+        daily(today)
+        billed = Invoice.objects.filter(plan=plan).count()
+        self.assertGreater(billed, 1)
+        sms = OutMessage.objects.filter(event="fee_due", to="+251912000001")
+        before = sms.count()
+        daily(due - datetime.timedelta(7)), daily(due - datetime.timedelta(7)), daily(due - datetime.timedelta(6))
+        self.assertEqual(Invoice.objects.filter(plan=plan).count(), billed)
+        self.assertLessEqual(sms.count() - before, 1)
+        self.assertEqual(sms.filter(text__contains=f"{due:%d/%m/%Y}").count(), 1)
+        # Late: once at first, and again after the school's number of days.
+        late = OutMessage.objects.filter(event="fee_late", to="+251912000001")
+        daily(due + datetime.timedelta(1)), daily(due + datetime.timedelta(2))
+        first = late.count()
+        daily(due + datetime.timedelta(15))
+        self.assertEqual((first > 0, late.count() > first), (True, True))
+        # The school can switch it off.
+        self.ok(boss.put("/api/message-rules", {"event": "fee_late", "app": False, "sms": False}, format="json"))
+        count = late.count()
+        daily(due + datetime.timedelta(40))
+        self.assertEqual(late.count(), count)
+
+    def test_phone_sends_and_reports(self):
+        from connect.jobs import ask_phone, expire
+        from connect.models import OutMessage, SmsSender
+
+        boss = self.as_("principal")
+        put = lambda **d: boss.put("/api/sms-sender", {"way": "phone", "address": "192.168.1.20", "username": "sms", "password": "secret", **d}, format="json")
+        for bad in ("127.0.0.1:8080", "169.254.169.254", "8.8.8.8", "example.com", "192.168.1.20:22", "[::1]:8080"):
+            self.ok(put(address=bad), 400)
+        with override_settings(PHONE_ON_NETWORK=False):
+            self.ok(put(), 400)
+        saved = self.ok(put(from_hour=0, to_hour=24))
+        self.assertNotIn("secret", str(saved))
+        self.ok(boss.put("/api/sms-sender", {"way": "phone", "address": "192.168.1.99"}, format="json"), 400)  # the password never goes to a new address unasked
+        self.ok(self.as_("registrar").put("/api/sms-sender", {"way": "off"}, format="json"), 403)
+        with FakePhone() as phone:
+            self.assertTrue(self.ok(boss.post("/api/sms-sender/test", {"to": "0911 22 33 44"}, format="json"))["ok"])
+            self.assertEqual((phone.taken[0]["path"], phone.taken[0]["phoneNumbers"]), ("/messages", ["+251911223344"]))
+            self.assertTrue(phone.taken[0]["auth"].startswith("Basic "))
+            self.ok(boss.post("/api/messages", {"channel": "sms", "audience": "staff", "text": "Meeting at 9"}, format="json"), 400 if not User.objects.exclude(phone="").filter(role_links__role="teacher").exists() else 201)
+            self.ok(boss.post("/api/messages", {"channel": "sms", "audience": "families", "text": "Closed tomorrow"}, format="json"), 201)
+            waiting = OutMessage.objects.filter(status="queued").count()
+            self.assertGreater(waiting, 10)
+            # The phone is away: nothing is lost, and it waits before the next try.
+            phone.code = 500
+            self.send_all()
+            self.assertEqual(OutMessage.objects.filter(status="queued").count(), waiting)
+            self.assertTrue(SmsSender.objects.get().error)
+            phone.code = 202
+            SmsSender.objects.update(retry_at=None, daily_limit=5)
+            self.send_all()
+            self.assertEqual(len(phone.taken), 5)  # the day's limit counts the test too
+            SmsSender.objects.update(daily_limit=500)
+            self.send_all()
+            self.assertEqual(OutMessage.objects.filter(status="queued").count(), 0)
+            self.assertEqual(len({n for m in phone.taken for n in m["phoneNumbers"]}), len(phone.taken))
+            ask_phone(SmsSender.objects.get(), 500)
+            self.assertEqual(OutMessage.objects.filter(status="phone").count(), 0)
+            # A message from yesterday is dropped, not sent late.
+            old = OutMessage.objects.create(batch="x", channel="sms", to="+251911223344", text="old")
+            OutMessage.objects.filter(pk=old.pk).update(at=timezone.now() - datetime.timedelta(hours=25))
+            expire(timezone.now())
+            self.assertEqual(OutMessage.objects.get(pk=old.pk).status, "failed")
+
+    def test_parents_hear_about_school_life(self):
+        from assessment.models import ExamSlot
+        from connect.jobs import daily
+        from connect.models import OutMessage
+
+        boss, today = self.connect(), timezone.localdate()
+        sms = lambda event: OutMessage.objects.filter(event=event)
+        section = Section.objects.filter(year=self.year, enrollments__isnull=False).first()
+        rows = list(Enrollment.objects.filter(section=section, status="active"))
+        day = today if today.weekday() != 6 else today - datetime.timedelta(1)
+        AttendanceRecord.objects.filter(date=day).delete()
+        mark = lambda status: self.ok(boss.put("/api/attendance", {"section": section.pk, "date": str(day), "rows": [{"enrollment": e.pk, "status": status if i == 0 else "present"} for i, e in enumerate(rows)]}, format="json"))
+        mark("absent"), mark("absent")
+        self.assertEqual(sms("attendance").count(), 1)
+        self.assertIn("absent", sms("attendance").get().text)
+        AttendanceRecord.objects.filter(date=day).delete()
+        self.ok(boss.put("/api/message-rules", {"event": "attendance", "everyone": True, "text": "{student} {status} {wrong} {school.pk}"}, format="json"))
+        mark("present")
+        self.assertEqual(sms("attendance").count(), 1 + len(rows))
+        self.assertNotIn("{wrong}", sms("attendance").first().text)
+        # A meeting: at once, and the day before. Parents of several children get it once.
+        self.ok(boss.post("/api/events", {"title": "Parents' meeting", "kind": "meeting", "start": str(today + datetime.timedelta(5)), "end": str(today + datetime.timedelta(5)), "audience": "all"}, format="json"), 201)
+        at_once = sms("meeting").count()
+        self.assertEqual(at_once, sms("meeting").values("to").distinct().count())
+        daily(today), daily(today + datetime.timedelta(4)), daily(today + datetime.timedelta(4))
+        self.assertEqual(sms("meeting").count(), 2 * at_once)
+        self.ok(boss.post("/api/events", {"title": "Staff only", "kind": "meeting", "start": str(today), "end": str(today), "audience": "staff"}, format="json"), 201)
+        self.assertEqual(sms("meeting").count(), 2 * at_once)
+        # Exams: three days before the first one, once.
+        ExamSlot.objects.all().delete()
+        for i, a in enumerate(section.assignments.all()[:2]):
+            ExamSlot.objects.create(term=self.year.terms.first(), assignment=a, name="Final", date=today + datetime.timedelta(10 + i), start=datetime.time(8, 30), end=datetime.time(10))
+        daily(today + datetime.timedelta(6))
+        self.assertEqual(sms("exam").count(), 0)
+        daily(today + datetime.timedelta(7)), daily(today + datetime.timedelta(8)), daily(today + datetime.timedelta(11))
+        self.assertEqual(sms("exam").count(), len(rows))
+
+    def test_documents_and_their_approval(self):
+        import io as bytes_io
+
+        from assessment.models import ExamSlot
+        from pypdf import PdfReader
+
+        boss, dean, homeroom = self.as_("principal"), self.as_("director"), self.as_("alemitu")
+        section = Section.objects.filter(year=self.year, homeroom_teacher__username="alemitu").first()
+        other = Section.objects.filter(year=self.year).exclude(assignments__teacher__username="alemitu").exclude(homeroom_teacher__username="alemitu").first()
+        term = self.year.terms.first()
+        ExamSlot.objects.get_or_create(term=term, assignment=section.assignments.first(), name="Final", date=term.end_date, start=datetime.time(8, 30), end=datetime.time(10))
+        p = f"section={section.pk}&term={term.pk}"
+        words = {"class_list": "Student roster", "mark_roster": "Grade roster", "exam_result": "Exam results", "exam_schedule": "Exam timetable", "exam_sheet": "Papers collected", "mark_sheet": "Mark sheet", "timetable": "Class timetable"}
+        name = section.enrollments.filter(status="active").first().student.first_name
+        for kind, text in words.items():
+            answer = boss.get(f"/api/papers/{kind}?{p}")
+            self.assertEqual(answer.status_code, 200, (kind, getattr(answer, "data", "")))
+            pages = " ".join(x.extract_text() for x in PdfReader(bytes_io.BytesIO(answer.content)).pages)
+            self.assertIn(text, pages)
+            if kind in ("class_list", "mark_roster", "exam_result", "exam_sheet", "mark_sheet"):
+                self.assertIn(name, pages, kind)
+            self.ok(homeroom.get(f"/api/papers/{kind}?{p}"))
+            if other:
+                self.ok(homeroom.get(f"/api/papers/{kind}?section={other.pk}&term={term.pk}"), 403)
+            for who in ("parent", "student"):
+                self.ok(self.as_(who).get(f"/api/papers/{kind}?{p}"), 403)
+        self.ok(homeroom.get("/api/papers/teacher_timetable"))
+        self.ok(boss.get(f"/api/papers/mark_roster?grade={section.grade_level_id}&year={self.year.pk}"))
+        # The homeroom teacher sends the roster; the director and the principal approve, in this order.
+        sent = self.ok(homeroom.post("/api/approvals", {"kind": "mark_roster", "section": section.pk}, format="json"), 201)
+        self.assertEqual((sent["state"], sent["waits_for"]), ("waiting", "Academic director"))
+        self.ok(homeroom.post("/api/approvals", {"kind": "mark_roster", "section": section.pk}, format="json"), 400)
+        at = f"/api/approvals/{sent['id']}"
+        self.ok(homeroom.post(f"{at}/decide", {"approve": True}, format="json"), 403)
+        self.ok(boss.post(f"{at}/decide", {"approve": True}, format="json"), 403)
+        self.assertEqual([x["id"] for x in self.ok(dean.get("/api/approvals?state=mine"))["results"]], [sent["id"]])
+        self.ok(dean.post(f"{at}/decide", {"approve": True}, format="json"))
+        self.ok(dean.post(f"{at}/decide", {"approve": True}, format="json"), 403)
+        self.ok(boss.post(f"{at}/decide", {"approve": False}, format="json"), 400)
+        self.assertEqual(self.ok(boss.post(f"{at}/decide", {"approve": True}, format="json"))["state"], "approved")
+        text = " ".join(x.extract_text() for x in PdfReader(bytes_io.BytesIO(homeroom.get(f"{at}/file").content)).pages)
+        self.assertIn(sent["number"], text)
+        self.assertIn(User.objects.get(username="principal").display_name, text)
+        self.ok(self.as_("accountant").get(f"{at}/file"), 404)
+        # Sent back with a reason.
+        again = self.ok(homeroom.post("/api/approvals", {"kind": "mark_roster", "section": section.pk}, format="json"), 201)
+        self.assertEqual(self.ok(dean.post(f"/api/approvals/{again['id']}/decide", {"approve": False, "reason": "Two marks are missing"}, format="json"))["reason"], "Two marks are missing")
+        # The school changes the steps. The sender's own step counts as done by sending.
+        self.ok(dean.put("/api/approval-steps", {"kind": "timetable", "steps": []}, format="json"), 403)
+        self.ok(boss.put("/api/approval-steps", {"kind": "timetable", "steps": ["office"]}, format="json"), 400)
+        self.ok(boss.put("/api/approval-steps", {"kind": "timetable", "steps": ["principal"]}, format="json"))
+        self.assertEqual(self.ok(boss.post("/api/approvals", {"kind": "timetable", "section": section.pk}, format="json"), 201)["state"], "approved")
+        self.ok(boss.post("/api/approvals", {"kind": "exam_sheet", "section": section.pk, "term": term.pk}, format="json"), 400)
+
+
+class OfficeApprovalTests(ManySchoolsTests):
+    def test_government_school_sends_to_its_own_office_only(self):
+        from network.models import Area
+        from operations.models import Certificate, CertificateTemplate
+
+        school = self.a
+        school.ownership, school.area = "government", Area.objects.filter(kind="woreda").first()
+        school.save()
+        make = lambda name, area: (User.objects.create(username=name, first_name=name.title(), area=area), UserRole.objects.create(user=User.all_schools.get(username=name), role="officer"))
+        make("near", school.area), make("above", school.area.parent)
+        make("far", Area.objects.filter(kind="woreda").exclude(parent=school.area.parent).first())
+        desk, boss, near, far = self.as_("registrar"), self.as_("principal"), self.as_("near"), self.as_("far")
+        with in_school(school):
+            student = Student.objects.first()
+            row = Certificate.objects.create(number="T1", template=CertificateTemplate.objects.first() or CertificateTemplate.objects.create(name="x", title="Leaving", text="x"), student=student, text="Words", issued_on=timezone.localdate(), issued_by=User.objects.get(username="principal"))
+        sent = self.ok(desk.post("/api/approvals", {"kind": "certificate", "certificate": row.pk}, format="json"), 201)
+        at = f"/api/approvals/{sent['id']}"
+        self.assertEqual([p["label"] for p in sent["path"]], ["Principal", "Education office"])
+        # The office sees nothing before the school is finished.
+        self.assertEqual(self.ok(near.get("/api/approvals"))["results"], [])
+        self.ok(near.get(f"{at}/file"), 404)
+        self.ok(boss.post(f"{at}/decide", {"approve": True}, format="json"))
+        self.assertEqual(len(self.ok(near.get("/api/approvals?state=mine"))["results"]), 1)
+        for stranger in (far, self.as_("superadmin"), self.as_("spy")):
+            self.ok(stranger.get(f"{at}/file"), 404)
+            self.ok(stranger.post(f"{at}/decide", {"approve": True}, format="json"), 404)
+        self.ok(boss.post(f"{at}/decide", {"approve": True}, format="json"), 403)
+        done = self.ok(near.post(f"{at}/decide", {"approve": True}, format="json"))
+        self.assertEqual((done["state"], done["path"][1]["sign"]["name"]), ("approved", "Near"))
+        self.assertTrue(near.get(f"{at}/file").content.startswith(b"%PDF"))
+        self.assertTrue(self.ok(desk.get(at))["path"][1]["sign"]["approved"])
+
+    def test_messenger_works_for_each_school_alone(self):
+        from connect.jobs import Messenger
+        from connect.models import OutMessage, SmsSender
+
+        with in_school(self.b):
+            SmsSender.objects.create(way="phone", address="192.168.1.9:8080", username="b", password="b", from_hour=0, to_hour=24)
+            OutMessage.objects.create(batch="b", channel="sms", to="+251911000001", text="from B")
+        with in_school(self.a):
+            OutMessage.objects.create(batch="a", channel="sms", to="+251911000002", text="from A")
+        with FakePhone() as phone, override_settings(PHONE_ON_NETWORK=True):
+            Messenger().turn()
+        self.assertIn("from B", [m["textMessage"]["text"] for m in phone.taken])
+        self.assertNotIn("from A", [m["textMessage"]["text"] for m in phone.taken])
+        self.assertEqual(OutMessage.all_schools.get(text="from A").status, "queued")
+        self.assertTrue(SmsSender.all_schools.filter(school=self.a, way="off", last_seen__isnull=False).exists())
+
+
+# The two classes above borrow the setup, not the tests, of the classes they extend.
+for own, base in ((SchoolDayTests, OfficeTests), (OfficeApprovalTests, ManySchoolsTests)):
+    for name in [n for n in vars(base) if n.startswith("test_")]:
+        setattr(own, name, None)

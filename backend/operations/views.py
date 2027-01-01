@@ -9,12 +9,13 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 
 from academics.models import School, Section, Term
-from accounts.api import OFFICE, STAFF, BaseViewSet, RolePermission, audit, fail, notify, require
+from accounts.api import OFFICE, STAFF, BaseViewSet, RolePermission, audit, fail, require
 from accounts.crud import AutoSerializer, auto_serializer, crud
 from accounts.models import Role, Sequence
 from campuslife.views import family_enrollments
+from connect.tell import Teller
 from config.ethiopian import format_date
-from students.access import family_users, visible_students
+from students.access import visible_students
 from students.models import Student
 
 from . import printing
@@ -190,7 +191,7 @@ class IncidentViewSet(crud(Incident, read=STAFF | FAMILY, write={Role.TEACHER, R
             raise PermissionDenied("This student is not in your classes.")
         incident = serializer.save(recorded_by=self.request.user)
         audit(self.request, "incident_add", incident)
-        notify([u for u in family_users(student) if u.pk != student.user_id], f"{student.first_name}: {incident.type}", incident.note, "/behaviour")
+        Teller(self.request.user).family("behaviour", student, f"{student.first_name}: {incident.type}", incident.note, "/behaviour", student_too=False, title=str(incident.type))
 
     def check_write(self, obj=None, data=None):
         if obj and obj.recorded_by_id != self.request.user.pk and not self.request.user.has_role(Role.PRINCIPAL, Role.DIRECTOR):

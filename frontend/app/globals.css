@@ -285,3 +285,31 @@ legend { font-weight: 700; font-size: 1.15rem; color: var(--ink-deep); padding: 
 .school-card:hover { border-color: var(--ink); }
 .school-card b { color: var(--ink-deep); }
 .school-card .badge-mark, .school-card .logo { width: 3rem; height: 3rem; }
+
+/* Documents, approvals and message rules */
+.month-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 0.75rem; }
+.month-grid .check { align-items: start; }
+.rules { display: grid; gap: 0.75rem; }
+.rules .panel { margin: 0; }
+.rule-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem 1.5rem; }
+.rule-row > div:first-child { flex: 1 1 18rem; }
+.rule-row h2, .rule-row p { margin: 0; }
+.rule-row h2 { border: 0; padding: 0; }
+.rule-more { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--rule); }
+.plain-list { margin: 0; padding-left: 1.25rem; display: grid; gap: 0.5rem; }
+.pick { display: grid; gap: 0.25rem; align-content: start; }
+.pick button { text-align: left; border-color: transparent; background: none; }
+.pick button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+.approve-box { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--rule); }
+.approve-box h3 { margin: 0 0 0.5rem; }
+.path { list-style: none; margin: 0 0 0.75rem; padding: 0; display: flex; flex-wrap: wrap; gap: 0.4rem; counter-reset: step; }
+.path li { counter-increment: step; padding: 0.25rem 0.75rem; background: var(--tint); color: var(--ink-deep); font-weight: 600; }
+.path li::before { content: counter(step) ". "; }
+.path.down { display: grid; gap: 0.5rem; }
+.path.down li { border-left: 4px solid var(--rule); padding: 0.5rem 0.9rem; }
+.path.down li span { display: block; font-weight: 400; }
+.path.down li em { display: block; font-style: normal; color: var(--red); }
+.path.down li.done { border-color: var(--green); background: var(--green-tint); }
+.path.down li.no { border-color: var(--red); background: var(--red-tint); }
+.path.down li.now { border-color: #c98a00; background: var(--amber-tint); }
+@media (max-width: 60rem) { .pick { grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); } }
